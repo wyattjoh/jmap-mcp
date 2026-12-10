@@ -2,7 +2,7 @@
   "private": true,
   "overrides": {
     "@hono/node-server": "2.1.0",
-    "hono": "4.13.1",
+    "hono": "5.0.1",
     "body-parser": "2.3.0",
     "fast-uri": "4.1.5",
     "ip-address": "10.5.0",
