@@ -376,13 +376,15 @@
       "dependencies": [
         "jmap-rfc-types",
         "type-fest"
-      ]
+      ],
+      "deprecated": true
     },
     "jmap-rfc-types@0.2.0": {
       "integrity": "sha512-M4uK9olM22f0hvsk7gAw58CBPEnyCKIKWJSH59CYJR3bMA0duKQIKhaZyLaoD6LSZla+JoJ/9NEPRlwXmO9BFg==",
       "dependencies": [
         "type-fest"
-      ]
+      ],
+      "deprecated": true
     },
     "jose@6.2.8": {
       "integrity": "sha512-Bsdjwm3Qsd/P0jR+BHDe3LytDfY7WBq2HmCCLIwuVRHMuEC9ae7/R474GIUdF1NgCyZjzVo/A9DOiOBtXq8ZoQ=="
@@ -618,7 +620,7 @@
     "packageJson": {
       "overrides": {
         "@hono/node-server": "2.1.0",
-        "hono": "4.13.1",
+        "hono": "5.0.1",
         "body-parser": "2.3.0",
         "fast-uri": "4.1.5",
         "ip-address": "10.5.0",
