@@ -5,6 +5,8 @@ on:
     branches:
       - main
 
+permissions: {}
+
 jobs:
   release-please:
     runs-on: ubuntu-latest
@@ -60,6 +62,8 @@ jobs:
     needs: [release-please, publish]
     if: ${{ needs.release-please.outputs.jmap_mcp_released == 'true' }}
     runs-on: ubuntu-latest
+    # Uses only MARKETPLACE_PAT, never GITHUB_TOKEN.
+    permissions: {}
 
     steps:
       - uses: wyattjoh/claude-code-marketplace@17fadd78d58309a28fd596731b5d8e59bc571744 # v1.28.0
