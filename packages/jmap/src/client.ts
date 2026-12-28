@@ -905,7 +905,10 @@ const fileSentEmail = async (
         accountId: connection.accountId,
         update: { [emailId]: patch },
       }));
-    return result.notUpdated?.[emailId] ? SENT_WARNING : undefined;
+    // Only this email was updated, and its key may be redacted.
+    return Object.keys(result.notUpdated ?? {}).length > 0
+      ? SENT_WARNING
+      : undefined;
   } catch {
     return SENT_WARNING;
   }
