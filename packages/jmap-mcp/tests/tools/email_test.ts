@@ -4,65 +4,67 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { registerEmailTools } from "../../src/tools/email.ts";
 
-// Helper to create a mock JamClient with configurable API responses
+// Helper to create a mock JMAP client with configurable API responses
 function createMockJam(overrides: Record<string, unknown> = {}) {
-  return {
-    api: {
-      Email: {
-        query: overrides.emailQuery ??
-          (() =>
-            Promise.resolve([{
-              ids: ["e1", "e2"],
-              total: 2,
-              position: 0,
-              queryState: "qs-abc",
-              canCalculateChanges: true,
-            }])),
-        get: overrides.emailGet ??
-          (() =>
-            Promise.resolve([{
-              list: [{ id: "e1", subject: "Test" }],
-              notFound: [],
-              state: "state-123",
-            }])),
-        changes: overrides.emailChanges ??
-          (() =>
-            Promise.resolve([{
-              oldState: "state-100",
-              newState: "state-200",
-              hasMoreChanges: false,
-              created: ["e3"],
-              updated: ["e1"],
-              destroyed: ["e2"],
-            }])),
-        queryChanges: overrides.emailQueryChanges ??
-          (() =>
-            Promise.resolve([{
-              oldQueryState: "qs-abc",
-              newQueryState: "qs-def",
-              added: [{ id: "e3", index: 0 }],
-              removed: ["e2"],
-              total: 2,
-            }])),
-        set: overrides.emailSet ??
-          (() => Promise.resolve([{ updated: {}, notUpdated: {} }])),
-      },
-      Mailbox: {
-        query: () => Promise.resolve([{ ids: ["m1"], total: 1, position: 0 }]),
-        get: () =>
-          Promise.resolve([{
-            list: [{ id: "m1", name: "Inbox" }],
+  const api = {
+    Email: {
+      query: overrides.emailQuery ??
+        (() =>
+          Promise.resolve({
+            ids: ["e1", "e2"],
+            total: 2,
+            position: 0,
+            queryState: "qs-abc",
+            canCalculateChanges: true,
+          })),
+      get: overrides.emailGet ??
+        (() =>
+          Promise.resolve({
+            list: [{ id: "e1", subject: "Test" }],
             notFound: [],
-          }]),
-      },
-      Thread: {
-        get: () =>
-          Promise.resolve([{
-            list: [{ id: "t1", emailIds: ["e1"] }],
-            notFound: [],
-          }]),
-      },
+            state: "state-123",
+          })),
+      changes: overrides.emailChanges ??
+        (() =>
+          Promise.resolve({
+            oldState: "state-100",
+            newState: "state-200",
+            hasMoreChanges: false,
+            created: ["e3"],
+            updated: ["e1"],
+            destroyed: ["e2"],
+          })),
+      queryChanges: overrides.emailQueryChanges ??
+        (() =>
+          Promise.resolve({
+            oldQueryState: "qs-abc",
+            newQueryState: "qs-def",
+            added: [{ id: "e3", index: 0 }],
+            removed: ["e2"],
+            total: 2,
+          })),
+      set: overrides.emailSet ??
+        (() => Promise.resolve({ updated: {}, notUpdated: {} })),
     },
+    Mailbox: {
+      query: () => Promise.resolve({ ids: ["m1"], total: 1, position: 0 }),
+      get: () =>
+        Promise.resolve({
+          list: [{ id: "m1", name: "Inbox" }],
+          notFound: [],
+        }),
+    },
+    Thread: {
+      get: () =>
+        Promise.resolve({
+          list: [{ id: "t1", emailIds: ["e1"] }],
+          notFound: [],
+        }),
+    },
+  };
+  return {
+    api,
+    isolated: <R>(fn: (a: typeof api) => R) => fn(api),
   } as unknown;
 }
 
@@ -111,11 +113,11 @@ Deno.test("get_emails sets fetchTextBodyValues when bodyValues and textBody requ
   const { client } = await setup({
     emailGet: (args: unknown) => {
       capturedArgs = args;
-      return Promise.resolve([{
+      return Promise.resolve({
         list: [{ id: "e1", subject: "Test" }],
         notFound: [],
         state: "state-123",
-      }]);
+      });
     },
   });
   await client.callTool({
@@ -136,11 +138,11 @@ Deno.test("get_emails sets fetchHTMLBodyValues when bodyValues and htmlBody requ
   const { client } = await setup({
     emailGet: (args: unknown) => {
       capturedArgs = args;
-      return Promise.resolve([{
+      return Promise.resolve({
         list: [{ id: "e1", subject: "Test" }],
         notFound: [],
         state: "state-123",
-      }]);
+      });
     },
   });
   await client.callTool({
@@ -161,11 +163,11 @@ Deno.test("get_emails does not set fetch flags when bodyValues not requested", a
   const { client } = await setup({
     emailGet: (args: unknown) => {
       capturedArgs = args;
-      return Promise.resolve([{
+      return Promise.resolve({
         list: [{ id: "e1", subject: "Test" }],
         notFound: [],
         state: "state-123",
-      }]);
+      });
     },
   });
   await client.callTool({
@@ -186,11 +188,11 @@ Deno.test("get_emails sets both fetch flags when properties omitted", async () =
   const { client } = await setup({
     emailGet: (args: unknown) => {
       capturedArgs = args;
-      return Promise.resolve([{
+      return Promise.resolve({
         list: [{ id: "e1", subject: "Test" }],
         notFound: [],
         state: "state-123",
-      }]);
+      });
     },
   });
   await client.callTool({
@@ -209,11 +211,11 @@ Deno.test("get_email_changes sets fetch flags when bodyValues in properties", as
   const { client } = await setup({
     emailGet: (args: unknown) => {
       capturedArgs = args;
-      return Promise.resolve([{
+      return Promise.resolve({
         list: [{ id: "e1", subject: "Test" }],
         notFound: [],
         state: "state-200",
-      }]);
+      });
     },
   });
   await client.callTool({
@@ -249,14 +251,14 @@ Deno.test("get_email_changes returns created/updated/destroyed", async () => {
 Deno.test("get_email_changes with fetchEmails fetches details", async () => {
   const { client } = await setup({
     emailGet: () =>
-      Promise.resolve([{
+      Promise.resolve({
         list: [
           { id: "e3", subject: "New" },
           { id: "e1", subject: "Updated" },
         ],
         notFound: [],
         state: "state-200",
-      }]),
+      }),
   });
   const result = await client.callTool({
     name: "get_email_changes",
@@ -337,13 +339,13 @@ Deno.test("search_emails returns queryState and canCalculateChanges", async () =
 Deno.test("search_emails pagination indicates hasMore when results exceed page", async () => {
   const { client } = await setup({
     emailQuery: () =>
-      Promise.resolve([{
+      Promise.resolve({
         ids: ["e1", "e2"],
         total: 10,
         position: 0,
         queryState: "qs-page",
         canCalculateChanges: true,
-      }]),
+      }),
   });
   const result = await client.callTool({
     name: "search_emails",
@@ -366,13 +368,13 @@ Deno.test("search_emails passes calculateTotal to Email.query", async () => {
   const { client } = await setup({
     emailQuery: (args: unknown) => {
       capturedArgs = args;
-      return Promise.resolve([{
+      return Promise.resolve({
         ids: ["e1"],
         total: 1,
         position: 0,
         queryState: "qs-1",
         canCalculateChanges: true,
-      }]);
+      });
     },
   });
   await client.callTool({
@@ -391,7 +393,7 @@ Deno.test("get_mailboxes passes calculateTotal to Mailbox.query", async () => {
   // deno-lint-ignore no-explicit-any
   (jam as any).api.Mailbox.query = (args: unknown) => {
     capturedArgs = args;
-    return Promise.resolve([{ ids: ["m1"], total: 1, position: 0 }]);
+    return Promise.resolve({ ids: ["m1"], total: 1, position: 0 });
   };
 
   const server = new McpServer({ name: "test", version: "0.0.1" });
@@ -423,7 +425,7 @@ Deno.test("patch_email_mailboxes preserves unspecified memberships", async () =>
   const { client } = await setup({
     emailSet: (args: unknown) => {
       capturedArgs = args;
-      return Promise.resolve([{ updated: { e1: null }, notUpdated: null }]);
+      return Promise.resolve({ updated: { e1: null }, notUpdated: null });
     },
   });
 

@@ -1,9 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
-  type EmailAddress,
   type JmapConnection,
   replyToEmail,
   sendEmail,
+  type SendEmailInput,
 } from "@wyattjoh/jmap";
 import { z } from "zod";
 import { formatError, jsonStringify } from "../utils.ts";
@@ -46,7 +46,7 @@ const normalizeAddresses = (
   addresses:
     | readonly { name?: string | undefined; email: string }[]
     | undefined,
-): EmailAddress[] | undefined =>
+): SendEmailInput["cc"] =>
   addresses?.map((address) => ({
     email: address.email,
     ...(address.name !== undefined && { name: address.name }),

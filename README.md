@@ -7,8 +7,8 @@
 
 A Deno workspace containing a functional JMAP email client and a Model Context
 Protocol (MCP) server built on top of it. The client package uses
-[jmap-jam](https://github.com/htunnicliff/jmap-jam) for JMAP protocol access;
-the MCP package adapts those typed operations into tools.
+[json-meta-client](https://github.com/htunnicliff/json-meta-client) for JMAP
+protocol access; the MCP package adapts those typed operations into tools.
 
 ## Features
 
@@ -46,7 +46,7 @@ the MCP package adapts those typed operations into tools.
 
 ### Key Capabilities
 
-- Full JMAP RFC 8620/8621 compliance via jmap-jam
+- Full JMAP RFC 8620/8621 compliance via json-meta-client
 - Comprehensive input validation with Zod schemas
 - Pagination support for all list operations
 - State-based incremental sync for efficient polling
@@ -413,7 +413,8 @@ MIT License - see [LICENSE](LICENSE) file for details.
 
 ## Related Projects
 
-- [jmap-jam](https://github.com/htunnicliff/jmap-jam) - JMAP client library
+- [json-meta-client](https://github.com/htunnicliff/json-meta-client) - JMAP
+  client library
 - [Model Context Protocol](https://modelcontextprotocol.io/) - MCP specification
 - [JMAP RFC 8620](https://datatracker.ietf.org/doc/html/rfc8620) - JMAP core
   protocol

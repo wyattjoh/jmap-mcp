@@ -47,4 +47,5 @@ export type {
   Thread,
   UpdateEmailsResult,
 } from "./src/client.ts";
-export type { EmailFilterCondition } from "jmap-rfc-types";
+export type { JmapApi, JmapClient } from "./src/safe_client.ts";
+export type { EmailFilter as EmailFilterCondition } from "json-meta-client/rfc-types";

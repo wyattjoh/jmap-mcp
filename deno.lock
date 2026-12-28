@@ -4,8 +4,7 @@
     "jsr:@std/assert@^1.0.19": "1.0.19",
     "jsr:@std/internal@^1.0.12": "1.0.14",
     "npm:@modelcontextprotocol/sdk@^1.30.0": "1.32.3_zod@4.6.7",
-    "npm:jmap-jam@~0.13.3": "0.13.9",
-    "npm:jmap-rfc-types@0.2": "0.2.0",
+    "npm:json-meta-client@^1.0.2": "1.0.2",
     "npm:zod@^4.4.3": "4.6.7"
   },
   "jsr": {
@@ -319,30 +318,11 @@
     "isexe@2.0.0": {
       "integrity": "sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw=="
     },
-    "jmap-jam@0.13.9": {
-      "integrity": "sha512-xeVAwXZ1SP1moq4HHvFHM3XTon3NKwsid8bctKFyZJIf4DNOxPRvd8p0ZSLU2kMMH63V5o+ESScHRBHd/D0kMA==",
-      "dependencies": [
-        "jmap-rfc-types@0.5.1",
-        "type-fest"
-      ],
-      "deprecated": true
-    },
-    "jmap-rfc-types@0.2.0": {
-      "integrity": "sha512-M4uK9olM22f0hvsk7gAw58CBPEnyCKIKWJSH59CYJR3bMA0duKQIKhaZyLaoD6LSZla+JoJ/9NEPRlwXmO9BFg==",
-      "dependencies": [
-        "type-fest"
-      ],
-      "deprecated": true
-    },
-    "jmap-rfc-types@0.5.1": {
-      "integrity": "sha512-1JC1fhbeDlMNN3P7eOtBGkTC3kTcHvDLxYvB/DCqopikSPjB1nEhFgJO3YbI/O4hqe8OuMmCEzMoAAstSMfvhg==",
-      "dependencies": [
-        "type-fest"
-      ],
-      "deprecated": true
-    },
     "jose@6.3.1": {
       "integrity": "sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg=="
+    },
+    "json-meta-client@1.0.2": {
+      "integrity": "sha512-BDTKKLMU+6DPMJRccAFJzqaQywlseTznfP/4VgbyP5oVI+qIgBmzVGWJLz1vXYLv+bjwTa63hJsU4cVc8rhc0g=="
     },
     "json-schema-traverse@1.0.0": {
       "integrity": "sha512-NM8/P9n3XjXhIZn1lLhkFaACTOURQXjWhV4BA/RnOv8xvgqtqpAX9IO4mRQxSx1Rlo4tqzeqb0sOlruaOy3dug=="
@@ -525,17 +505,8 @@
     "statuses@2.0.2": {
       "integrity": "sha512-DvEy55V3DB7uknRo+4iOGT5fP1slR8wQohVdknigZPMpMstaKJQWhwiYBACJE3Ul2pTnATihhBYnRhZQHGBiRw=="
     },
-    "tagged-tag@1.0.0": {
-      "integrity": "sha512-yEFYrVhod+hdNyx7g5Bnkkb0G6si8HJurOoOEgC8B/O0uXLHlaey/65KRv6cuWBNhBgHKAROVpc7QyYqE5gFng=="
-    },
     "toidentifier@1.0.1": {
       "integrity": "sha512-o5sSPKEkg/DIQNmH43V0/uerLrpzVedkUh8tGNvaeXpfpuwjKenlSox/2O/BTlZUtEe+JG7s5YhEz608PlAHRA=="
-    },
-    "type-fest@5.10.0": {
-      "integrity": "sha512-NoSdpq/WEiAg5sjmBkmV/hfxv6HJH4NqPNrqjtSO5CwRmpsDfaf4begxW34KdJykH/l1yHtwBWQkCRdoXO8mPA==",
-      "dependencies": [
-        "tagged-tag"
-      ]
     },
     "type-is@2.1.0": {
       "integrity": "sha512-faYHw0anBbc/kWF3zFTEnxSFOAGUX9GFbOBthvDdLsIlEoWOFOtS0zgCiQYwIskL9iGXZL3kAXD8OoZ4GmMATA==",
@@ -578,8 +549,7 @@
     "members": {
       "packages/jmap": {
         "dependencies": [
-          "npm:jmap-jam@~0.13.3",
-          "npm:jmap-rfc-types@0.2"
+          "npm:json-meta-client@^1.0.2"
         ]
       },
       "packages/jmap-mcp": {

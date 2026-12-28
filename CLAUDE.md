@@ -44,6 +44,7 @@ JMAP_ACCOUNT_ID="account-id"  # Optional, auto-detected if not provided
   client library
   - `mod.ts` - Public package interface
   - `src/client.ts` - Connection setup and JMAP operations
+  - `src/safe_client.ts` - Library client wrapper and error sanitizing
   - `tests/` - Client-interface and connection tests, with a local fake server
 - `packages/jmap-mcp/` - `@wyattjoh/jmap-mcp`, the MCP adapter and executable
   - `src/mod.ts` - Environment reading, capability checks, and stdio startup
@@ -68,7 +69,11 @@ protocol operations.
   account.
 - Exported functions accept a `JmapConnection` plus typed input and return typed
   application data.
-- `jmap-jam` remains an implementation dependency of the client package.
+- `json-meta-client` remains an implementation dependency of the client package.
+  `src/safe_client.ts` wraps it: `connection.client` exposes only `api`,
+  `isolated` and `blob`, with errors sanitized.
+- The library batches calls made in one microtask, so each operation sends its
+  calls through `client.isolated`.
 - Callers never need an MCP server or transport to use JMAP operations.
 - Public exports require multi-line JSDoc.
 
@@ -99,7 +104,8 @@ tools require the JMAP submission capability and a writable account.
 - Keep the public client interface small and place protocol complexity behind
   it.
 - All external MCP inputs must be validated with Zod.
-- Use types from `jmap-jam` and `jmap-rfc-types` inside the client package.
+- Use types from `json-meta-client` and `json-meta-client/rfc-types` inside the
+  client package.
 - Use `formatError()` for MCP-facing error messages.
 - Use `console.warn()` for server status messages so stdio remains
   protocol-safe.
@@ -134,8 +140,9 @@ serialization.
 - Credentials come from environment variables and are never logged. Error
   messages name variables, never their values.
 - A connection holds one kind of credential and sends it only in its own scheme.
-  `JamClient` always sends a bearer header from its constructor, so never give
-  it a password.
+- No error that leaves `@wyattjoh/jmap` may hold a request, a response or the
+  credential. Library errors hold the request, so never rethrow one or keep it
+  as a `cause`.
 - Do not expose credentials in MCP responses.
 - Preserve capability and read-only checks before registering mutation tools.
 - Validate external input before passing it to the client package.

@@ -59,6 +59,33 @@ thread retrieval, incremental changes, keyword and mailbox mutations, deletion,
 sending, and replies. `patchEmailMailboxes` adds or removes memberships without
 replacing unspecified mailboxes.
 
+## Errors
+
+Errors carry no request, response or credential. A JMAP method error rejects
+with the server's plain `{ type, description, ... }` object. Every other failure
+rejects with an `Error`. For a non-2xx response its message names the HTTP
+status, and a problem-details body adds `type`, `status` and `detail`
+properties.
+
+## Direct calls
+
+`connection.client` exposes `api`, `isolated`, `blob.upload` and `blob.download`
+from [json-meta-client](https://github.com/htunnicliff/json-meta-client), for
+the mail and submission capabilities:
+
+```ts
+const mailboxes = await connection.client.api.Mailbox.get({
+  accountId: connection.accountId,
+  ids: null,
+});
+```
+
+Calls made through `api` in the same microtask share one request. Use
+`client.isolated` to give work a request of its own. The functions above always
+do. The client holds the credential, so never log or serialize the connection,
+and the session's upload and download URLs are not checked against the session
+URL.
+
 ## Development
 
 From the repository root:

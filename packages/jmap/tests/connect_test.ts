@@ -196,10 +196,8 @@ const withSessionApiUrl = async (
 ) => {
   const original = globalThis.fetch;
   const requested: string[] = [];
-  globalThis.fetch = (input, init) => {
-    const url = String(input);
-    if (url.startsWith("data:")) return original(input, init);
-    requested.push(url);
+  globalThis.fetch = (input) => {
+    requested.push(input instanceof Request ? input.url : String(input));
     return Promise.resolve(Response.json(fakeSession(apiUrl)));
   };
   try {

@@ -12,7 +12,11 @@ export interface FakeServerOptions {
   readonly authorization: string;
   /** Response for any other Authorization header. */
   readonly unauthorized?: (() => Response) | undefined;
+  /** Replaces the default response to an authorized API request. */
+  readonly api?: ((methodCalls: MethodCall[]) => Response) | undefined;
 }
+
+export type MethodCall = [string, Record<string, unknown>, string];
 
 const MAIL = "urn:ietf:params:jmap:mail";
 
@@ -39,7 +43,7 @@ export const startFakeServer = (options: FakeServerOptions) => {
         authorization,
       });
       const body = request.method === "POST"
-        ? await request.json() as { methodCalls: [string, unknown, string][] }
+        ? await request.json() as { methodCalls: MethodCall[] }
         : undefined;
 
       if (authorization !== options.authorization) {
@@ -47,6 +51,7 @@ export const startFakeServer = (options: FakeServerOptions) => {
           new Response(null, { status: 401 });
       }
       if (body !== undefined) {
+        if (options.api) return options.api(body.methodCalls);
         const [method, , callId] = body.methodCalls[0]!;
         const result = { ids: [], list: [], position: 0, total: 0 };
         return Response.json({
