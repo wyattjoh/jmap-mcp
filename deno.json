@@ -10,7 +10,7 @@
     "check": "deno check packages/jmap/mod.ts packages/jmap-mcp/src/mod.ts",
     "fmt": "deno fmt",
     "lint": "deno lint packages",
-    "test": "deno test --allow-env --allow-net",
+    "test": "deno test --allow-env --allow-net --allow-run=deno",
     "publish:check": "deno publish --dry-run --allow-dirty",
     "hooks:install": "deno run --allow-read=deno.json,.git/hooks/ --allow-write=.git/hooks/ jsr:@hongminhee/deno-task-hooks@0.1.2",
     "hooks:pre-commit": "deno task check && deno fmt --check && deno task lint",

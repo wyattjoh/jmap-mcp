@@ -31,7 +31,10 @@ formatting, and linting. Pre-push validates both JSR packages.
 
 ```bash
 JMAP_SESSION_URL="https://your-jmap-server.com/.well-known/jmap"
-JMAP_BEARER_TOKEN="your-bearer-token"
+JMAP_BEARER_TOKEN="your-bearer-token"  # API key or OAuth token
+# Or, instead of the token, for HTTP Basic (password or app password):
+# JMAP_USERNAME="you@example.com"
+# JMAP_PASSWORD="your-app-password"
 JMAP_ACCOUNT_ID="account-id"  # Optional, auto-detected if not provided
 ```
 
@@ -41,13 +44,13 @@ JMAP_ACCOUNT_ID="account-id"  # Optional, auto-detected if not provided
   client library
   - `mod.ts` - Public package interface
   - `src/client.ts` - Connection setup and JMAP operations
-  - `tests/` - Direct client-interface tests
+  - `tests/` - Client-interface and connection tests, with a local fake server
 - `packages/jmap-mcp/` - `@wyattjoh/jmap-mcp`, the MCP adapter and executable
-  - `src/mod.ts` - Environment configuration, capability checks, and stdio
-    startup
+  - `src/mod.ts` - Environment reading, capability checks, and stdio startup
+  - `src/config.ts` - Pure environment-to-connection validation
   - `src/tools/email.ts` - Mail retrieval, sync, and mutation tool adapters
   - `src/tools/submission.ts` - Send and reply tool adapters
-  - `tests/` - MCP interface tests using `InMemoryTransport`
+  - `tests/` - MCP interface, environment configuration, and startup tests
 
 Both packages are independently publishable. Keep JMAP behavior in
 `@wyattjoh/jmap`; MCP files should validate inputs, adapt results to MCP
@@ -108,9 +111,12 @@ tools require the JMAP submission capability and a writable account.
 ## Testing
 
 Client tests exercise exported `@wyattjoh/jmap` functions through their public
-interface with a structural fake connection. MCP tests use `InMemoryTransport`
-and verify tool contracts independently of transport I/O. Add behavior tests at
-the client seam first, then adapter tests for schemas, registration, or
+interface, with a structural fake connection for operations and local
+`Deno.serve` servers (`tests/fake_server.ts`) for connecting. MCP tests use
+`InMemoryTransport` and verify tool contracts independently of transport I/O.
+`startup_test.ts` runs the server as a subprocess against a local server, which
+needs `--allow-run=deno` (set in `deno task test`). Add behavior tests at the
+client seam first, then adapter tests for schemas, registration, or
 serialization.
 
 ## JMAP Considerations
@@ -125,7 +131,11 @@ serialization.
 
 ## Security
 
-- Bearer tokens come from environment variables and are never logged.
+- Credentials come from environment variables and are never logged. Error
+  messages name variables, never their values.
+- A connection holds one kind of credential and sends it only in its own scheme.
+  `JamClient` always sends a bearer header from its constructor, so never give
+  it a password.
 - Do not expose credentials in MCP responses.
 - Preserve capability and read-only checks before registering mutation tools.
 - Validate external input before passing it to the client package.

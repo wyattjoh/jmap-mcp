@@ -112,7 +112,7 @@ Add the following to your agent of choice:
       "args": [
         "run",
         "--allow-net=api.fastmail.com",
-        "--allow-env=JMAP_SESSION_URL,JMAP_BEARER_TOKEN,JMAP_ACCOUNT_ID",
+        "--allow-env=JMAP_SESSION_URL,JMAP_BEARER_TOKEN,JMAP_ACCOUNT_ID,JMAP_MCP_DEBUG",
         "jsr:@wyattjoh/jmap-mcp@0.6.5"
       ],
       "env": {
@@ -129,6 +129,48 @@ Add the following to your agent of choice:
 > Replace `api.fastmail.com` in `--allow-net` with your JMAP server's hostname
 > if not using FastMail.
 
+> **Deno permission note:** list each environment variable you set in
+> `--allow-env`, along with the ones in the example. When run interactively,
+> Deno prompts for missing permissions; when spawned by an MCP host, the process
+> exits with an error instead. `JMAP_USERNAME` and `JMAP_PASSWORD` are the
+> exception: if not listed they are treated as unset.
+
+### HTTP Basic Authentication
+
+Servers that take a password or app password over JMAP, such as Stalwart, use
+HTTP Basic authentication: set `JMAP_USERNAME` and `JMAP_PASSWORD`, and leave
+`JMAP_BEARER_TOKEN` unset. API keys and OAuth tokens, including
+[Stalwart API keys](https://stalw.art/docs/auth/authentication/api-key/), use
+`JMAP_BEARER_TOKEN`. An
+[app password](https://stalw.art/docs/auth/authentication/app-password/) is
+preferable to your account password because you can revoke it separately.
+
+<!-- x-release-please-start-version -->
+
+```json
+{
+  "mcpServers": {
+    "jmap": {
+      "type": "stdio",
+      "command": "deno",
+      "args": [
+        "run",
+        "--allow-net=mail.example.com",
+        "--allow-env=JMAP_SESSION_URL,JMAP_BEARER_TOKEN,JMAP_USERNAME,JMAP_PASSWORD,JMAP_ACCOUNT_ID,JMAP_MCP_DEBUG",
+        "jsr:@wyattjoh/jmap-mcp@0.6.5"
+      ],
+      "env": {
+        "JMAP_SESSION_URL": "https://mail.example.com/.well-known/jmap",
+        "JMAP_USERNAME": "you@example.com",
+        "JMAP_PASSWORD": "your-app-password"
+      }
+    }
+  }
+}
+```
+
+<!-- x-release-please-end -->
+
 ## Usage
 
 ### Environment Variables
@@ -136,8 +178,18 @@ Add the following to your agent of choice:
 | Variable            | Required | Description                                                     |
 | ------------------- | -------- | --------------------------------------------------------------- |
 | `JMAP_SESSION_URL`  | Yes      | JMAP server session URL (usually ends with `/.well-known/jmap`) |
-| `JMAP_BEARER_TOKEN` | Yes      | Bearer token for authentication                                 |
+| `JMAP_BEARER_TOKEN` | One of   | API key or OAuth token, sent as a bearer token                  |
+| `JMAP_USERNAME`     | One of   | Username for HTTP Basic authentication; must not contain `:`    |
+| `JMAP_PASSWORD`     | One of   | Password or app password for HTTP Basic authentication          |
 | `JMAP_ACCOUNT_ID`   | No       | Account ID (auto-detected if not provided)                      |
+| `JMAP_MCP_DEBUG`    | No       | Set to `true` to pretty-print tool responses                    |
+
+Set exactly one kind of credential: `JMAP_BEARER_TOKEN`, or both `JMAP_USERNAME`
+and `JMAP_PASSWORD`. Any other combination stops the server before it sends a
+request. Empty values count as unset, and credentials must not contain control
+characters (trailing whitespace on the bearer token is ignored). The session URL
+must not contain a username or password. A session loaded over `https` that
+names an `http` API URL is refused.
 
 ### Available Tools
 
