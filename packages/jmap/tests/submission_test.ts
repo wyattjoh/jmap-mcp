@@ -5,7 +5,14 @@ import {
   sendEmail,
   type SendEmailInput,
 } from "../mod.ts";
-import { MAILBOXES, startSubmissionServer } from "./submission_server.ts";
+import {
+  IDENTITIES,
+  MAILBOXES,
+  startSubmissionServer,
+} from "./submission_server.ts";
+
+const SENT_WARNING =
+  "The message was sent, but it may still be in Drafts. Do not send it again.";
 
 const message: SendEmailInput = {
   to: [{ email: "recipient@example.test" }],
@@ -265,9 +272,177 @@ Deno.test("replyToEmail builds a valid reply-all draft", async () => {
     replyAll: true,
   });
   assertEquals(server.createdEmails[0]?.to, original.from);
-  assertEquals(server.createdEmails[0]?.cc, [...original.to, ...original.cc]);
+  assertEquals(server.createdEmails[0]?.cc, original.cc);
   assertEquals(server.createdEmails[0]?.subject, "Re: Question");
   assertEquals(server.email("email-1")?.mailboxIds, {
     "mailbox/sent~1": true,
   });
+});
+
+const me = { name: null, email: "Me@Example.test" };
+const ann = { name: null, email: "ann@example.test" };
+const bob = { name: null, email: "bob@example.test" };
+const sender = original.from[0]!;
+
+for (
+  const [name, headers, to, cc] of [
+    [
+      "leaves out your own address in any case",
+      { to: [me, ann], cc: [me, bob] },
+      [sender],
+      [ann, bob],
+    ],
+    [
+      "leaves addresses in To out of Cc",
+      { to: [{ name: null, email: "SENDER@example.test" }, ann], cc: null },
+      [sender],
+      [ann],
+    ],
+    [
+      "has no Cc when only your address was in To",
+      { to: [me], cc: null },
+      [sender],
+      [],
+    ],
+    [
+      "keeps the original To for your own message",
+      { from: [me], to: [me, ann], cc: [bob] },
+      [ann],
+      [bob],
+    ],
+    [
+      "falls back to the plain reply address for a note to yourself",
+      { from: [me], to: [me], cc: null },
+      [me],
+      [],
+    ],
+    [
+      "keeps To filled when only Cc has others",
+      { from: [me], to: [me], cc: [bob] },
+      [me],
+      [bob],
+    ],
+    [
+      "keeps To filled when Reply-To is your own address",
+      { replyTo: [me], to: [ann], cc: null },
+      [me],
+      [ann],
+    ],
+  ] as const
+) {
+  Deno.test(`replyToEmail reply-all ${name}`, async () => {
+    await using server = await startSubmissionServer({
+      emails: [{ ...original, ...headers }],
+    });
+
+    await replyToEmail(server.connection, { ...reply, replyAll: true });
+
+    assertEquals(server.createdEmails[0]?.to, to);
+    assertEquals(server.createdEmails[0]?.cc, cc);
+    assertEquals(
+      server.calls.filter(([method]) => method === "Identity/get").length,
+      1,
+    );
+  });
+}
+
+Deno.test("a plain reply keeps your own address", async () => {
+  await using server = await startSubmissionServer({
+    emails: [{ ...original, from: [me] }],
+  });
+
+  await replyToEmail(server.connection, reply);
+
+  assertEquals(server.createdEmails[0]?.to, [me]);
+});
+
+for (
+  const [name, subject, expected] of [
+    ["a null subject", null, "Re: "],
+    ["a missing subject", undefined, "Re: "],
+    ["an upper case prefix", "RE: Question", "RE: Question"],
+    ["a lower case prefix", "re:Question", "re:Question"],
+  ] as const
+) {
+  Deno.test(`replyToEmail handles ${name}`, async () => {
+    await using server = await startSubmissionServer({
+      emails: [{ ...original, subject }],
+    });
+
+    await replyToEmail(server.connection, reply);
+
+    assertEquals(server.createdEmails[0]?.subject, expected);
+  });
+}
+
+const WILDCARD = { id: "wildcard", name: "Any", email: "*@example.test" };
+
+Deno.test("sendEmail skips wildcard identities by default", async () => {
+  await using server = await startSubmissionServer({
+    identities: [WILDCARD, ...IDENTITIES],
+  });
+
+  await sendEmail(server.connection, message);
+
+  assertEquals(server.submissions[0]?.identityId, "identity-1");
+});
+
+for (
+  const [name, identities, identityId, error] of [
+    [
+      "a requested wildcard identity",
+      [WILDCARD, ...IDENTITIES],
+      "wildcard",
+      "Identity wildcard is a wildcard address",
+    ],
+    [
+      "only wildcard identities",
+      [WILDCARD],
+      undefined,
+      "wildcard addresses cannot be used as From",
+    ],
+  ] as const
+) {
+  Deno.test(`sendEmail creates nothing with ${name}`, async () => {
+    await using server = await startSubmissionServer({ identities });
+
+    await assertRejects(
+      () => sendEmail(server.connection, { ...message, identityId }),
+      Error,
+      error,
+    );
+
+    assertEquals(
+      server.calls.filter(([method]) => method.endsWith("/set")),
+      [],
+    );
+  });
+}
+
+for (const failUpdate of ["refuse", "http"] as const) {
+  Deno.test(`a sent message stays sent when the update fails: ${failUpdate}`, async () => {
+    await using server = await startSubmissionServer({ failUpdate });
+
+    const { warning, ...result } = await sendEmail(server.connection, message);
+
+    assertEquals(result, {
+      emailId: "email-1",
+      submissionId: "submission-1",
+      sent: true,
+    });
+    assertEquals(warning, SENT_WARNING);
+  });
+}
+
+Deno.test("a refused submission leaves the draft untouched", async () => {
+  await using server = await startSubmissionServer({ refuseSubmission: true });
+
+  const result = await sendEmail(server.connection, message);
+
+  assertEquals(result, {
+    emailId: "email-1",
+    submissionId: undefined,
+    sent: false,
+  });
+  assertEquals(server.calls.filter(([, args]) => args.update), []);
 });

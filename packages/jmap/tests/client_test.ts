@@ -204,7 +204,7 @@ Deno.test("sendEmail creates and submits a draft", async () => {
     submissionId: "submission-1",
     sent: true,
   });
-  assertEquals(calls.length, 2);
+  assertEquals(calls.length, 3);
 });
 
 Deno.test("replyToEmail uses reply headers and reply-all recipients", async () => {
@@ -225,7 +225,7 @@ Deno.test("replyToEmail uses reply headers and reply-all recipients", async () =
         state: "email-state",
       }),
     emailSet: (args: unknown) => {
-      createdEmail = args;
+      createdEmail ??= args;
       return Promise.resolve({
         created: { reply1: { id: "reply-email" } },
       });
@@ -251,7 +251,6 @@ Deno.test("replyToEmail uses reply headers and reply-all recipients", async () =
         subject: "Re: Question",
         to: [{ email: "sender@example.test" }],
         cc: [
-          { email: "me@example.test" },
           { email: "other@example.test" },
         ],
         keywords: { "$draft": true },

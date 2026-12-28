@@ -12,6 +12,10 @@ export interface SubmissionServerOptions {
   readonly mailboxes?: readonly JsonObject[] | undefined;
   /** Emails that exist before the test, such as one to reply to. */
   readonly emails?: readonly JsonObject[] | undefined;
+  /** Refuses every submission. */
+  readonly refuseSubmission?: boolean | undefined;
+  /** Refuses each email update, or fails its request with HTTP 500. */
+  readonly failUpdate?: "refuse" | "http" | undefined;
 }
 
 export const IDENTITIES: readonly JsonObject[] = [
@@ -118,7 +122,28 @@ export const startSubmissionServer = async (
     properties,
   });
 
+  const updateEmails = (update: Record<string, JsonObject>) => {
+    const ids = Object.keys(update);
+    if (options.failUpdate === "refuse") {
+      return {
+        notUpdated: Object.fromEntries(
+          ids.map((id) => [id, {
+            type: "forbidden",
+            description: "raw server text",
+          }]),
+        ),
+      };
+    }
+    ids.forEach((id) =>
+      emails.set(id, applyPatch(emails.get(id) as JsonObject, update[id]!))
+    );
+    return { updated: Object.fromEntries(ids.map((id) => [id, null])) };
+  };
+
   const setEmails = (args: JsonObject) => {
+    if (args.update) {
+      return updateEmails(args.update as Record<string, JsonObject>);
+    }
     const results = Object.entries(args.create as Record<string, JsonObject>)
       .map(([creationId, email]) => {
         const invalid = invalidEmailProperties(email, mailboxes);
@@ -141,17 +166,9 @@ export const startSubmissionServer = async (
     };
   };
 
-  const setSubmissions = (
-    args: JsonObject,
-    callId: string,
-  ): MethodCall[] => {
+  const setSubmissions = (args: JsonObject): JsonObject => {
     const created: Record<string, JsonObject> = {};
     const notCreated: Record<string, JsonObject> = {};
-    const updated: Record<string, null> = {};
-    const onSuccess = (args.onSuccessUpdateEmail ?? {}) as Record<
-      string,
-      JsonObject
-    >;
 
     Object.entries(args.create as Record<string, JsonObject>).forEach(
       ([creationId, submission]) => {
@@ -165,6 +182,10 @@ export const startSubmissionServer = async (
           notCreated[creationId] = invalidProperties(invalid);
           return;
         }
+        if (options.refuseSubmission) {
+          notCreated[creationId] = { type: "forbiddenToSend" };
+          return;
+        }
         const from = email.from as readonly JsonObject[] | undefined;
         if (from?.[0]?.email !== identity.email) {
           notCreated[creationId] = { type: "forbiddenFrom" };
@@ -172,23 +193,10 @@ export const startSubmissionServer = async (
         }
         submissions.push(submission);
         created[creationId] = { id: `submission-${submissions.length}` };
-        const patch = onSuccess[`#${creationId}`];
-        if (patch) {
-          emails.set(email.id as string, applyPatch(email, patch));
-          updated[email.id as string] = null;
-        }
       },
     );
 
-    const response: MethodCall = [
-      "EmailSubmission/set",
-      { created, notCreated },
-      callId,
-    ];
-    // The implicit Email/set response shares the call ID (RFC 8621 7.5).
-    return Object.keys(updated).length > 0
-      ? [response, ["Email/set", { updated }, callId]]
-      : [response];
+    return { created, notCreated };
   };
 
   const get = (list: readonly JsonObject[], args: JsonObject) => {
@@ -208,20 +216,18 @@ export const startSubmissionServer = async (
     };
   };
 
-  const respond = ([method, args, callId]: MethodCall): MethodCall[] => {
-    if (method === "EmailSubmission/set") return setSubmissions(args, callId);
+  const respond = ([method, args, callId]: MethodCall): MethodCall => {
     const results: Record<string, () => JsonObject> = {
       "Identity/get": () => get(identities, args),
       "Mailbox/get": () => get(mailboxes, args),
       "Email/get": () => get([...emails.values()], args),
       "Email/set": () => setEmails(args),
+      "EmailSubmission/set": () => setSubmissions(args),
     };
     const result = results[method];
-    return [
-      result
-        ? [method, result(), callId]
-        : ["error", { type: "unknownMethod" }, callId],
-    ];
+    return result
+      ? [method, result(), callId]
+      : ["error", { type: "unknownMethod" }, callId];
   };
 
   const server = Deno.serve(
@@ -233,8 +239,12 @@ export const startSubmissionServer = async (
       if (request.method === "POST") {
         const body = await request.json() as { methodCalls: MethodCall[] };
         calls.push(...body.methodCalls);
+        const updates = body.methodCalls.some(([, args]) => args.update);
+        if (options.failUpdate === "http" && updates) {
+          return new Response("raw server text", { status: 500 });
+        }
         return Response.json({
-          methodResponses: body.methodCalls.flatMap(respond),
+          methodResponses: body.methodCalls.map(respond),
           sessionState: "state",
         });
       }

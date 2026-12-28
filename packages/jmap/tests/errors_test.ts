@@ -211,5 +211,5 @@ Deno.test("concurrent operations send separate requests", async () => {
 
   assertEquals(results[0].sent, true);
   assertEquals(results[1].sent, true);
-  assertEquals(batches.map((calls) => calls.length), Array(9).fill(1));
+  assertEquals(batches.map((calls) => calls.length), Array(11).fill(1));
 });

@@ -66,3 +66,21 @@ Deno.test("reply_to_email submits a valid draft", async () => {
     replyAll: false,
   });
 });
+
+Deno.test("send_email reports a warning for a sent message", async () => {
+  await using jmap = await startSubmissionServer({ failUpdate: "refuse" });
+
+  const result = await callTool(jmap.connection, "send_email", {
+    to: [{ email: "recipient@example.test" }],
+    subject: "Hello",
+    textBody: "Body",
+  });
+
+  assertEquals(result, {
+    emailId: "email-1",
+    submissionId: "submission-1",
+    sent: true,
+    warning:
+      "The message was sent, but it may still be in Drafts. Do not send it again.",
+  });
+});

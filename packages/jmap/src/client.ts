@@ -279,6 +279,11 @@ export interface SendEmailResult {
   readonly emailId: string;
   readonly submissionId: string | undefined;
   readonly sent: boolean;
+  /**
+   * Present when the message was sent but could not be taken out of Drafts.
+   * It must not be sent again.
+   */
+  readonly warning?: string | undefined;
 }
 
 /**
@@ -777,7 +782,11 @@ const createBody = (
   },
 });
 
-// Without a requested identity, the first one the server returns is used.
+// An identity for any address at a domain, which is not itself an address.
+const isWildcard = (identity: { readonly email: string }): boolean =>
+  identity.email.startsWith("*@");
+
+// Without a requested identity, the first one with its own address is used.
 const getIdentity = async (
   connection: JmapConnection,
   identityId: string | undefined,
@@ -788,12 +797,19 @@ const getIdentity = async (
   );
   const identity = identityId
     ? result.list.find((candidate) => candidate.id === identityId)
-    : result.list[0];
+    : result.list.find((candidate) => !isWildcard(candidate));
   if (!identity) {
     throw new Error(
       identityId
         ? `Identity not found: ${identityId}`
+        : result.list.length > 0
+        ? "No sending identity is available: wildcard addresses cannot be used as From"
         : "No sending identity is available",
+    );
+  }
+  if (isWildcard(identity)) {
+    throw new Error(
+      `Identity ${identity.id} is a wildcard address and cannot be used as From`,
     );
   }
   return identity;
@@ -813,7 +829,7 @@ const getSubmissionMailboxes = async (connection: JmapConnection) => {
   return { draftsId, sentId: idOf("sent") };
 };
 
-// What the server applies to the draft once it has accepted the submission.
+// What is applied to the draft once the server has accepted the submission.
 const sentPatch = (draftsId: string, sentId: string | undefined) => ({
   "keywords/$draft": null,
   ...(sentId && {
@@ -821,6 +837,28 @@ const sentPatch = (draftsId: string, sentId: string | undefined) => ({
     [`mailboxIds/${escapeJsonPointerSegment(sentId)}`]: true,
   }),
 });
+
+const SENT_WARNING =
+  "The message was sent, but it may still be in Drafts. Do not send it again.";
+
+// Kept separate from the submission so that a failure can be reported. The
+// message has gone by now, so this never throws.
+const fileSentEmail = async (
+  connection: JmapConnection,
+  emailId: string,
+  patch: ReturnType<typeof sentPatch>,
+): Promise<string | undefined> => {
+  try {
+    const result = await request(connection, (api) =>
+      api.Email.set({
+        accountId: connection.accountId,
+        update: { [emailId]: patch },
+      }));
+    return result.notUpdated?.[emailId] ? SENT_WARNING : undefined;
+  } catch {
+    return SENT_WARNING;
+  }
+};
 
 // The parts of a draft that sending and replying fill in differently.
 type DraftContent = Pick<
@@ -842,7 +880,7 @@ async function submitDraft(
   connection: JmapConnection,
   creationId: string,
   submissionCreationId: string,
-  emailData: DraftContent,
+  compose: (sender: string) => DraftContent,
   identityId: string | undefined,
 ): Promise<SendEmailResult> {
   const identity = await getIdentity(connection, identityId);
@@ -852,7 +890,7 @@ async function submitDraft(
       accountId: connection.accountId,
       create: {
         [creationId]: {
-          ...emailData,
+          ...compose(identity.email),
           mailboxIds: { [draftsId]: true },
           from: [{ name: identity.name || null, email: identity.email }],
         },
@@ -872,17 +910,18 @@ async function submitDraft(
             identityId: identity.id,
           },
         },
-        onSuccessUpdateEmail: {
-          [`#${submissionCreationId}`]: sentPatch(draftsId, sentId),
-        },
       }),
   );
   const submission = submissionResult.created?.[submissionCreationId];
+
+  const warning = submission &&
+    await fileSentEmail(connection, created.id, sentPatch(draftsId, sentId));
 
   return {
     emailId: created.id,
     submissionId: submission?.id,
     sent: !!submission,
+    ...(warning && { warning }),
   };
 }
 
@@ -907,7 +946,7 @@ export function sendEmail(
     connection,
     "draft1",
     "submission1",
-    {
+    () => ({
       subject: input.subject,
       to: [...input.to] as EmailAddress[],
       ...(input.cc && { cc: [...input.cc] as EmailAddress[] }),
@@ -915,10 +954,43 @@ export function sendEmail(
       keywords: { "$draft": true },
       ...createBody(input.textBody, input.htmlBody),
       attachments: [],
-    },
+    }),
     input.identityId,
   );
 }
+
+// Reply-all leaves the sender out, but never leaves To empty by doing so: a
+// reply to your own message goes to its original recipients, and failing that
+// the plain reply address stands.
+const replyRecipients = (
+  original: Pick<Email, "from" | "to" | "cc" | "replyTo">,
+  sender: string,
+  replyAll: boolean,
+) => {
+  const plain = original.replyTo?.length
+    ? original.replyTo
+    : original.from ?? [];
+  if (!replyAll) return { to: plain, cc: [] };
+
+  const own = sender.toLowerCase();
+  const isOwn = ({ email }: EmailAddress) => email.toLowerCase() === own;
+  const others = (addresses: readonly EmailAddress[]) =>
+    addresses.filter((address) => !isOwn(address));
+
+  const direct = others(plain);
+  const kept = direct.length > 0 || !original.from?.some(isOwn)
+    ? direct
+    : others(original.to ?? []);
+  const to = kept.length > 0 ? kept : plain;
+  const inTo = new Set(to.map(({ email }) => email.toLowerCase()));
+
+  return {
+    to,
+    cc: others([...(original.to ?? []), ...(original.cc ?? [])]).filter((
+      { email },
+    ) => !inTo.has(email.toLowerCase())),
+  };
+};
 
 /**
  * Creates and submits a threaded reply, using the identity and mailboxes as
@@ -955,14 +1027,11 @@ export async function replyToEmail(
   const original = originalResult.list[0];
   if (!original) throw new Error("Original email not found");
 
-  const to = original.replyTo?.length ? original.replyTo : original.from ?? [];
-  const cc = input.replyAll
-    ? [...(original.to ?? []), ...(original.cc ?? [])]
-    : [];
+  const originalSubject = original.subject ?? "";
   const subject = input.subject ??
-    (original.subject?.startsWith("Re: ")
-      ? original.subject
-      : `Re: ${original.subject}`);
+    (/^re:/i.test(originalSubject)
+      ? originalSubject
+      : `Re: ${originalSubject}`);
   // RFC 5322 section 3.6.4: a lone In-Reply-To stands in for missing References.
   const ancestors = original.references?.length
     ? original.references
@@ -979,15 +1048,14 @@ export async function replyToEmail(
     connection,
     "reply1",
     "submission1",
-    {
+    (sender) => ({
       subject,
-      to,
-      cc,
+      ...replyRecipients(original, sender, input.replyAll),
       keywords: { "$draft": true },
       attachments: [],
       ...threading,
       ...createBody(input.textBody, input.htmlBody),
-    },
+    }),
     input.identityId,
   );
 
