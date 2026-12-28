@@ -34,9 +34,6 @@ const describeConnectionError = (error: unknown): string => {
   if (code === "ERR_JMAP_API_ORIGIN_REFUSED") {
     return `JMAP session names an apiUrl at ${apiOrigin}, which is not the origin of JMAP_SESSION_URL; to allow it, set JMAP_ALLOWED_API_ORIGIN to that origin and list its host in --allow-net`;
   }
-  if (code === "ERR_JMAP_INVALID_API_ORIGIN") {
-    return "JMAP_ALLOWED_API_ORIGIN must be one http or https origin, such as https://api.example.com";
-  }
   return formatError(error);
 };
 

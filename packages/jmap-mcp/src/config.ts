@@ -25,6 +25,17 @@ const secret = (name: string) =>
 
 const sessionUrl = z.string().url().describe("JMAP server session URL");
 
+// One http or https origin: anything beyond it, even an empty query, shows up in
+// href.
+const allowedOrigin = z.string().refine(
+  (value) => {
+    const url = globalThis.URL.parse(value);
+    return url !== null && ["http:", "https:"].includes(url.protocol) &&
+      url.href === `${url.origin}/`;
+  },
+  "JMAP_ALLOWED_API_ORIGIN must be one http or https origin, such as https://api.example.com",
+);
+
 const BearerSchema = z.object({
   sessionUrl,
   bearerToken: secret("JMAP_BEARER_TOKEN"),
@@ -59,11 +70,12 @@ export function parseJmapEnvironment(
   const username = env.JMAP_USERNAME || undefined;
   const password = env.JMAP_PASSWORD || undefined;
   const accountId = env.JMAP_ACCOUNT_ID || undefined;
-  // connectJmap validates the value.
   const allowedApiOrigin = env.JMAP_ALLOWED_API_ORIGIN || undefined;
   const options = {
     accountId,
-    ...(allowedApiOrigin !== undefined && { allowedApiOrigin }),
+    ...(allowedApiOrigin !== undefined && {
+      allowedApiOrigin: allowedOrigin.parse(allowedApiOrigin),
+    }),
   };
 
   if (url === undefined) {

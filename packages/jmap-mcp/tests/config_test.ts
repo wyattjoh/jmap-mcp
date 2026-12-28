@@ -173,3 +173,27 @@ Deno.test("JMAP_ALLOWED_API_ORIGIN reaches the settings in both modes", () => {
     assertEquals(config.allowedApiOrigin, origin);
   }
 });
+
+Deno.test("a bad JMAP_ALLOWED_API_ORIGIN is named but not quoted", () => {
+  for (
+    const origin of [
+      "dummy",
+      "ftp://dummy.test",
+      "https://dummy.test/path",
+      "https://dummy.test?",
+      "https://dummy:login@dummy.test",
+    ]
+  ) {
+    const error = assertThrows(
+      () =>
+        parseJmapEnvironment({
+          JMAP_SESSION_URL: URL,
+          JMAP_BEARER_TOKEN: T,
+          JMAP_ALLOWED_API_ORIGIN: origin,
+        }),
+      Error,
+      "JMAP_ALLOWED_API_ORIGIN must be one http or https origin",
+    );
+    assert(!error.message.includes("dummy.test"), error.message);
+  }
+});
