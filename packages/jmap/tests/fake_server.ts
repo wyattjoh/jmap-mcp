@@ -14,6 +14,8 @@ export interface FakeServerOptions {
   readonly unauthorized?: (() => Response) | undefined;
   /** Replaces the default response to an authorized API request. */
   readonly api?: ((methodCalls: MethodCall[]) => Response) | undefined;
+  /** Replaces the error sent to an authorized download. */
+  readonly download?: (() => Response) | undefined;
   /**
    * Replaces the session sent to an authorized request. A `Response` is sent as
    * it is, and any other value as JSON.
@@ -59,6 +61,9 @@ export const startFakeServer = (options: FakeServerOptions) => {
       if (authorization !== options.authorization) {
         return options.unauthorized?.() ??
           new Response(null, { status: 401 });
+      }
+      if (options.download && pathname.startsWith("/download/")) {
+        return options.download();
       }
       if (
         pathname.startsWith("/upload/") || pathname.startsWith("/download/")
