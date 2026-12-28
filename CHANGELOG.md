@@ -5,6 +5,8 @@
 
 ### ⚠ BREAKING CHANGES
 
+* **jmap-mcp:** an API URL on another origin than `JMAP_SESSION_URL` is refused. If your server uses one, set `JMAP_ALLOWED_API_ORIGIN` to that origin and add its host to `--allow-net`.
+* **jmap-mcp:** sending and replying need a mailbox with the drafts role.
 * **jmap:** JmapConnection.client is now a JmapClient exposing api, isolated and blob from json-meta-client; calls resolve to the method result instead of a [result, meta] tuple. Exported types follow json-meta-client/rfc-types, so EmailAddress.name is required and nullable. Failures other than JMAP method errors reject with a sanitized Error.
 
 ### Features
