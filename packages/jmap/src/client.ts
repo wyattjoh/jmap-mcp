@@ -927,8 +927,9 @@ async function submitDraft(
 
 /**
  * Creates and submits a new email. It is sent from the requested identity, or
- * from the first one the server returns, and needs a mailbox with the drafts
- * role. Once submitted, it moves to the sent mailbox when there is one.
+ * from the first one that is not a wildcard address, and needs a mailbox with the
+ * drafts role. Once submitted, it moves to the sent mailbox when there is one;
+ * if that fails, the result carries a `warning`.
  *
  * @param connection Authenticated JMAP connection.
  * @param input Message recipients and content.
