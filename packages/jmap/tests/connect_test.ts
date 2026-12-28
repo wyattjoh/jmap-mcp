@@ -306,3 +306,22 @@ Deno.test("bearer config code keeps compiling and mixing does not", () => {
     connectJmap({ ...config, password: "dummy-pass" });
   };
 });
+
+for (const { mode, config, header } of modes) {
+  Deno.test(`${mode} mode calls a relative apiUrl on the session's server`, async () => {
+    await using server = startFakeServer({
+      authorization: header,
+      session: () => fakeSession("/api"),
+    });
+
+    const connection = await connectJmap(config(server.sessionUrl));
+    await connection.client.api.Mailbox.get({
+      accountId: connection.accountId,
+      ids: null,
+    });
+
+    assertEquals(server.requests.slice(1), [
+      { method: "POST", path: "/api", authorization: header },
+    ]);
+  });
+}

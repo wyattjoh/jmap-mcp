@@ -144,8 +144,20 @@ const invalidJson = (): Error =>
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+// A relative apiUrl is relative to the configured session URL. The parse error
+// from URL quotes its input, so it is replaced.
+const resolveApiUrl = (apiUrl: string, sessionUrl: string): string => {
+  try {
+    return new URL(apiUrl, sessionUrl).href;
+  } catch {
+    throw new Error("JMAP session names an invalid apiUrl");
+  }
+};
+
 // The library assumes this much of a session, and throws a TypeError without it.
-const parseSession = (body: string): Record<string, unknown> => {
+type SessionBody = Record<string, unknown> & { apiUrl: string };
+
+const parseSession = (body: string): SessionBody => {
   const session: unknown = JSON.parse(body);
   if (
     !isRecord(session) || !isRecord(session.capabilities) ||
@@ -155,7 +167,7 @@ const parseSession = (body: string): Record<string, unknown> => {
       "JMAP server did not return a session: expected capabilities, accounts and a string apiUrl",
     );
   }
-  return session;
+  return session as SessionBody;
 };
 
 // Every session the library loads passes through here before it is used.
@@ -175,7 +187,10 @@ const sessionHook = (sessionUrl: string) => {
       return httpResponse;
     }
     const session = parseSession(await httpResponse.text());
-    return Response.json(session, { status: httpResponse.status });
+    return Response.json(
+      { ...session, apiUrl: resolveApiUrl(session.apiUrl, sessionUrl) },
+      { status: httpResponse.status },
+    );
   };
 };
 

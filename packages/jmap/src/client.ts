@@ -346,9 +346,9 @@ const resolveAuth = (
 };
 
 // Parse errors from URL quote their input, so replace them with fixed messages.
-const parseUrl = (url: string, base: URL | undefined, message: string): URL => {
+const parseUrl = (url: string, message: string): URL => {
   try {
-    return new URL(url, base);
+    return new URL(url);
   } catch {
     throw new Error(message);
   }
@@ -357,7 +357,6 @@ const parseUrl = (url: string, base: URL | undefined, message: string): URL => {
 const parseSessionUrl = (sessionUrl: string): URL => {
   const url = parseUrl(
     sessionUrl,
-    undefined,
     "JMAP session URL is not a valid URL",
   );
   if (url.username !== "" || url.password !== "") {
@@ -366,12 +365,9 @@ const parseSessionUrl = (sessionUrl: string): URL => {
   return url;
 };
 
+// The session's apiUrl is already absolute when it gets here.
 const assertNoDowngrade = (sessionUrl: URL, apiUrl: string): void => {
-  const api = parseUrl(
-    apiUrl,
-    sessionUrl,
-    "JMAP session names an invalid apiUrl",
-  );
+  const api = new URL(apiUrl);
   if (sessionUrl.protocol === "https:" && api.protocol === "http:") {
     throw new Error(
       "JMAP session loaded over https names an http apiUrl; refusing to send credentials without TLS",
@@ -383,7 +379,8 @@ const assertNoDowngrade = (sessionUrl: URL, apiUrl: string): void => {
  * Creates an authenticated JMAP connection and resolves its mail account.
  * Only the supplied credential is sent, in its own authentication scheme. A
  * session URL holding a username or password is rejected, as is a session loaded
- * over https that names an http API URL.
+ * over https that names an http API URL. A relative API URL is resolved against
+ * the session URL.
  *
  * @param config JMAP session URL, either a bearer token or a username and
  * password, and an optional account override.
