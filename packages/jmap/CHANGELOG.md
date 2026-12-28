@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/wyattjoh/jmap-mcp/compare/@wyattjoh/jmap-v0.2.0...@wyattjoh/jmap-v0.2.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **jmap:** check every redirect step before requesting it ([#53](https://github.com/wyattjoh/jmap-mcp/issues/53)) ([b4b4d43](https://github.com/wyattjoh/jmap-mcp/commit/b4b4d43fc96094ab7588cbddbcb2699f08f230d1))
+
 ## [0.2.0](https://github.com/wyattjoh/jmap-mcp/compare/@wyattjoh/jmap-v0.1.0...@wyattjoh/jmap-v0.2.0) (2026-12-28)
 
 

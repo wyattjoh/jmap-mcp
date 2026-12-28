@@ -1,6 +1,6 @@
 {
   "name": "jmap-mcp",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "MCP server for JMAP email management",
   "author": {
     "name": "Wyatt Johnson"
@@ -54,7 +54,7 @@
         "run",
         "--allow-env",
         "--allow-net",
-        "jsr:@wyattjoh/jmap-mcp@0.7.0"
+        "jsr:@wyattjoh/jmap-mcp@0.7.1"
       ],
       "env": {
         "JMAP_SESSION_URL": "${user_config.jmap_session_url}",
