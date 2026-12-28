@@ -15,7 +15,22 @@
     "jmap_bearer_token": {
       "title": "JMAP Bearer Token",
       "type": "string",
-      "description": "Bearer token for JMAP authentication",
+      "default": "",
+      "description": "API key or OAuth token. Leave empty when using a username and password",
+      "sensitive": true
+    },
+    "jmap_username": {
+      "title": "JMAP Username",
+      "type": "string",
+      "default": "",
+      "description": "Username for HTTP Basic authentication (optional, use with a password instead of a bearer token)",
+      "sensitive": false
+    },
+    "jmap_password": {
+      "title": "JMAP Password",
+      "type": "string",
+      "default": "",
+      "description": "Password or app password for HTTP Basic authentication (optional)",
       "sensitive": true
     },
     "jmap_account_id": {
@@ -37,6 +52,8 @@
       "env": {
         "JMAP_SESSION_URL": "${user_config.jmap_session_url}",
         "JMAP_BEARER_TOKEN": "${user_config.jmap_bearer_token}",
+        "JMAP_USERNAME": "${user_config.jmap_username}",
+        "JMAP_PASSWORD": "${user_config.jmap_password}",
         "JMAP_ACCOUNT_ID": "${user_config.jmap_account_id}"
       }
     }
