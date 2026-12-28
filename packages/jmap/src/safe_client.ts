@@ -21,7 +21,16 @@ export type JmapApi = LibraryClient["api"];
  * request, response or credential: a JMAP method error rejects with the
  * server's plain `{ type, description, ... }` object, and any other failure
  * with an `Error`. For a non-2xx response its message holds the HTTP status and,
- * for problem details only, their redacted detail or type.
+ * for problem details only, their type, detail and limit.
+ *
+ * Those problem details, method error objects, other error messages, and the
+ * `notCreated`, `notUpdated` and `notDestroyed` values of the responses to
+ * `set` methods are redacted. Each exact copy of the credential is replaced, and a string that
+ * still holds it once percent-encoding, \\u escapes and HTML entities are
+ * decoded, ignoring case and anything but letters and digits, is replaced whole.
+ * A secret with fewer than 4 letters and digits is matched exactly only. This
+ * does not find a truncated or otherwise transformed copy, and mail content is
+ * not redacted.
  *
  * The session's upload and download URLs may be on another https origin, and the
  * credential is sent to them there.
@@ -30,6 +39,10 @@ export type JmapApi = LibraryClient["api"];
  * session's upload and download URLs. A redirected API call or upload fails
  * without being followed. The session request and downloads follow redirects,
  * and a response that ends on an http URL is refused.
+ *
+ * It makes no request to a URL that holds a username or password. A redirect's
+ * `Location` is not checked for one: a followed redirect whose `Location` holds
+ * a login can send that login as a second `Authorization` header.
  */
 export interface JmapClient {
   /** Batched method calls. */
@@ -58,6 +71,61 @@ const secretsOf = (auth: Auth): readonly string[] => {
     .sort((a, b) => b.length - a.length);
 };
 
+const NAMED_ENTITY =
+  /&(?:amp|lt|gt|quot|apos|nbsp|sol|bsol|plus|equals|colon|semi|comma|period|hyphen|dash|lowbar|excl|quest|num|dollar|percnt|ast|commat|lpar|rpar|lsqb|rsqb|lcub|rcub|verbar|Hat|grave|tilde);/g;
+
+const fromCodePoint = (match: string, digits: string, radix: number) => {
+  const code = Number.parseInt(digits, radix);
+  return code <= 0x10ffff ? String.fromCodePoint(code) : match;
+};
+
+const decodeOnce = (text: string): string =>
+  text
+    // A run of bytes is decoded together, and a bad byte does not spoil it.
+    .replace(/(?:%[0-9a-f]{2})+/gi, (run) =>
+      new TextDecoder().decode(
+        Uint8Array.from(
+          run.slice(1).split("%"),
+          (byte) => Number.parseInt(byte, 16),
+        ),
+      ))
+    .replace(
+      /\\u([0-9a-f]{4})/gi,
+      (match, hex) => fromCodePoint(match, hex, 16),
+    )
+    .replace(
+      /&#x([0-9a-f]+);/gi,
+      (match, hex) => fromCodePoint(match, hex, 16),
+    )
+    .replace(/&#(\d+);/g, (match, digits) => fromCodePoint(match, digits, 10))
+    // Each of these stands for something that is dropped below.
+    .replace(NAMED_ENTITY, " ");
+
+// The letters and digits of a text, with its usual encodings undone. A secret
+// and the text searched for it both pass through here. Decoding repeats for
+// text encoded more than once, a few times only, as a server chooses the text.
+const normalize = (text: string): string =>
+  decodeOnce(decodeOnce(decodeOnce(text)))
+    .normalize("NFC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]/gu, "");
+
+// Replaces each exact copy of a secret. A text that still holds one in another
+// form is replaced whole. A short normalized form would match ordinary words.
+const createRedactor = (secrets: readonly string[]) => {
+  const normalized = secrets.map(normalize).filter((form) => form.length >= 4);
+  return (text: string): string => {
+    const result = secrets.reduce(
+      (result, secret) => result.replaceAll(secret, "[redacted]"),
+      text,
+    );
+    const form = normalize(result);
+    return normalized.some((secret) => form.includes(secret))
+      ? "[redacted]"
+      : result;
+  };
+};
+
 const redactValue = (
   value: unknown,
   redact: (text: string) => string,
@@ -81,7 +149,11 @@ const httpError = (
   redact: (text: string) => string,
 ): Error => {
   const problem = body as
-    | { readonly type?: unknown; readonly detail?: unknown }
+    | {
+      readonly type?: unknown;
+      readonly detail?: unknown;
+      readonly limit?: unknown;
+    }
     | null
     | undefined;
   // Only problem details are shown: any other body can echo the request.
@@ -90,22 +162,26 @@ const httpError = (
   const detail = typeof problem.detail === "string"
     ? redact(problem.detail)
     : undefined;
-  return Object.assign(new Error(`${message}: ${detail ?? type}`), {
-    type,
-    status,
-    ...(detail !== undefined && { detail }),
-  });
+  const limit = typeof problem.limit === "string"
+    ? redact(problem.limit)
+    : undefined;
+  const text = [message, type, detail].filter((part) => part !== undefined)
+    .join(": ");
+  return Object.assign(
+    new Error(limit === undefined ? text : `${text} (limit: ${limit})`),
+    {
+      type,
+      status,
+      ...(detail !== undefined && { detail }),
+      ...(limit !== undefined && { limit }),
+    },
+  );
 };
 
 // Turns anything the library throws into a value that is safe to show. No
 // original error is kept as a cause, because it can hold the request.
 const createSanitizer = (auth: Auth) => {
-  const secrets = secretsOf(auth);
-  const redact = (text: string): string =>
-    secrets.reduce(
-      (result, secret) => result.replaceAll(secret, "[redacted]"),
-      text,
-    );
+  const redact = createRedactor(secretsOf(auth));
 
   const sanitize = (error: unknown): unknown => {
     if (isHttpError(error)) {
@@ -149,8 +225,48 @@ const createSanitizer = (auth: Auth) => {
     return httpError(message, status, responseData, redact);
   };
 
-  return { sanitize, sessionError };
+  // A */set response names each entry it rejected with the server's own text.
+  // Mail content is in other responses, which are left as they are.
+  const redactRejected = <R extends { readonly methodResponses: unknown }>(
+    { jmapResponse }: { readonly jmapResponse: R },
+  ): R => ({
+    ...jmapResponse,
+    methodResponses: (jmapResponse.methodResponses as MethodResponse[]).map(
+      (response) => {
+        const [name, args, callId] = response;
+        if (!name.endsWith("/set") || !isRecord(args)) return response;
+        return [
+          name,
+          Object.fromEntries(
+            Object.entries(args).map((
+              [key, value],
+            ) => [
+              key,
+              REJECTED.includes(key) ? redactRejections(value) : value,
+            ]),
+          ),
+          callId,
+        ];
+      },
+    ),
+  });
+
+  // The keys are the caller's own IDs, so only the values are redacted.
+  const redactRejections = (value: unknown): unknown =>
+    isRecord(value)
+      ? Object.fromEntries(
+        Object.entries(value).map((
+          [id, error],
+        ) => [id, redactValue(error, redact)]),
+      )
+      : redactValue(value, redact);
+
+  return { redact, redactRejected, sanitize, sessionError };
 };
+
+type MethodResponse = [string, unknown, string];
+
+const REJECTED = ["notCreated", "notUpdated", "notDestroyed"];
 
 // What failed, such as a missing --allow-net. Deno puts the detail of a
 // connection failure in the cause of its "fetch failed" error.
@@ -191,12 +307,17 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 // A relative apiUrl is relative to the configured session URL. The parse error
 // from URL quotes its input, so it is replaced.
 const resolveApiUrl = (apiUrl: string, sessionUrl: string): string => {
-  try {
-    return new URL(apiUrl, sessionUrl).href;
-  } catch {
-    throw new Error("JMAP session names an invalid apiUrl");
+  const url = URL.parse(apiUrl, sessionUrl);
+  if (url === null) throw new Error("JMAP session names an invalid apiUrl");
+  if (hasLogin(url)) {
+    throw new Error("JMAP session names an apiUrl with a username or password");
   }
+  return url.href;
 };
+
+// `fetch` sends a login in a URL as a second Authorization header.
+const hasLogin = ({ username, password }: URL): boolean =>
+  username !== "" || password !== "";
 
 // The library assumes this much of a session, and throws a TypeError without it.
 type SessionBody = Record<string, unknown> & { apiUrl: string };
@@ -245,11 +366,8 @@ type Method = (args?: unknown, options?: unknown) => Promise<unknown>;
 // The library's API is a pair of proxies, so wrap it with the same shape.
 const guardApi = (
   api: JmapApi,
-  sanitize: (error: unknown) => unknown,
+  rethrow: (error: unknown) => never,
 ): JmapApi => {
-  const rethrow = (error: unknown): never => {
-    throw sanitize(error);
-  };
   // A proxy that answered to `then` would be treated as a promise.
   const proxy = <T>(get: (name: string) => T) =>
     new Proxy({}, {
@@ -269,6 +387,7 @@ const guardApi = (
   ) as JmapApi;
 };
 
+// No request is made to a URL that holds a login.
 // From an https session URL, the credential and request bodies never go over
 // plain http, and no response is accepted from it. `beforeFetch` sees
 // every URL the session names, after any template is expanded, and the library
@@ -279,8 +398,14 @@ const tlsHooks = (sessionUrl: string) => {
   const secure = new URL(sessionUrl).protocol === "https:";
 
   const beforeFetch = ({ httpRequest }: { httpRequest: Request }): Request => {
+    const url = new URL(httpRequest.url);
+    if (hasLogin(url)) {
+      throw new Error(
+        "refusing to send a request to a URL with a username or password",
+      );
+    }
     if (!secure) return httpRequest;
-    if (new URL(httpRequest.url).protocol === "http:") {
+    if (url.protocol === "http:") {
       throw new Error(
         "refusing to send credentials to an http URL from an https session, without TLS",
       );
@@ -321,18 +446,21 @@ const tlsHooks = (sessionUrl: string) => {
 
 /**
  * Builds the client a connection exposes, and loads its session. Every failure,
- * including this first load, is sanitized.
+ * including this first load, is sanitized. `redact` removes the credential from
+ * text that a caller puts in an error of its own.
  */
 export const createSafeClient = async (sessionUrl: string, auth: Auth) => {
-  const { sanitize, sessionError } = createSanitizer(auth);
+  const { redact, redactRejected, sanitize, sessionError } = createSanitizer(
+    auth,
+  );
   const rethrow = (error: unknown): never => {
     throw sanitize(error);
   };
 
-  let failed: unknown;
+  let library: LibraryClient;
   try {
     const tls = tlsHooks(sessionUrl);
-    const library = new JsonMetaClient({
+    library = new JsonMetaClient({
       sessionUrl,
       auth,
       capabilities: ["mail", "submission"],
@@ -342,24 +470,24 @@ export const createSafeClient = async (sessionUrl: string, auth: Auth) => {
         beforeFetch: [tls.beforeFetch],
         // The session is read only from a response that was not refused.
         afterFetch: [tls.afterFetch, sessionHook(sessionUrl)],
+        afterJmapResponse: [redactRejected],
       },
     });
-    const client: JmapClient = {
-      api: guardApi(library.api, sanitize),
-      isolated: (fn) =>
-        library.isolated((api, cancel) => fn(guardApi(api, sanitize), cancel)),
-      blob: {
-        upload: (body, params) =>
-          library.blob.upload(body, params).catch(rethrow),
-        download: (params) => library.blob.download(params).catch(rethrow),
-      },
-    };
-    const session = await library.session.catch((error: unknown) => {
-      failed = sessionError(error);
-      throw error;
-    });
-    return { client, session };
   } catch (error) {
-    throw failed ?? sanitize(error);
+    throw sanitize(error);
   }
+  const session = await library.session.catch((error: unknown) => {
+    throw sessionError(error);
+  });
+  const client: JmapClient = {
+    api: guardApi(library.api, rethrow),
+    isolated: (fn) =>
+      library.isolated((api, cancel) => fn(guardApi(api, rethrow), cancel)),
+    blob: {
+      upload: (body, params) =>
+        library.blob.upload(body, params).catch(rethrow),
+      download: (params) => library.blob.download(params).catch(rethrow),
+    },
+  };
+  return { client, session, redact };
 };

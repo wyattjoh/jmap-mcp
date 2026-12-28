@@ -393,7 +393,7 @@ for (
       "a requested wildcard identity",
       [WILDCARD, ...IDENTITIES],
       "wildcard",
-      "Identity wildcard is a wildcard address",
+      "The requested identity is a wildcard address",
     ],
     [
       "only wildcard identities",

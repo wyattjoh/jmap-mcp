@@ -51,9 +51,11 @@ export function parseJmapEnvironment(
   env: JmapEnvironment,
 ): ConnectJmapInput {
   const url = env.JMAP_SESSION_URL || undefined;
-  // Trailing whitespace has always been harmless on a token, so it is not an error.
-  const bearerToken = env.JMAP_BEARER_TOKEN?.replace(/[\t\n\r ]+$/, "") ||
-    undefined;
+  // Whitespace around a token has no meaning in a header, so it is not an error.
+  const bearerToken = env.JMAP_BEARER_TOKEN?.replace(
+    /^[\t\n\r ]+|[\t\n\r ]+$/g,
+    "",
+  ) || undefined;
   const username = env.JMAP_USERNAME || undefined;
   const password = env.JMAP_PASSWORD || undefined;
   const accountId = env.JMAP_ACCOUNT_ID || undefined;

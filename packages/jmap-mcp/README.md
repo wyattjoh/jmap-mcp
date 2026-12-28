@@ -190,12 +190,12 @@ preferable to your account password because you can revoke it separately.
 Set exactly one kind of credential: `JMAP_BEARER_TOKEN`, or both `JMAP_USERNAME`
 and `JMAP_PASSWORD`. Any other combination stops the server before it sends a
 request. Empty values count as unset, and credentials must not contain control
-characters (trailing whitespace on the bearer token is ignored). The session URL
-must not contain a username or password. A session loaded over `https` that
-names an `http` API URL is refused, and the credential is never sent from an
-`https` session to an `http` URL. From an `https` session, a redirected API call
-or upload fails, and a redirect that ends on `http` is refused. Upload and
-download URLs on another `https` origin receive the credential.
+characters (whitespace around the bearer token is ignored). The session URL must
+not contain a username or password. A session loaded over `https` that names an
+`http` API URL is refused, and the credential is never sent from an `https`
+session to an `http` URL. From an `https` session, a redirected API call or
+upload fails, and a redirect that ends on `http` is refused. Upload and download
+URLs on another `https` origin receive the credential.
 
 An API URL on another origin (scheme, host and port) than the session URL is
 refused. If your server's API is on another origin, set

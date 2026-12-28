@@ -98,7 +98,7 @@ for (const { mode, credential, header, secrets } of modes) {
 
     assertEquals(
       error.message,
-      `JMAP request failed with HTTP status 400: ${error.detail}`,
+      `JMAP request failed with HTTP status 400: ${error.type}: ${error.detail}`,
     );
     assertEquals(error.type, "urn:ietf:params:jmap:error:limit");
     assertEquals(error.status, 400);

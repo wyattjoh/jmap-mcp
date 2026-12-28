@@ -315,10 +315,11 @@ const isNonBlankString = (value: unknown): value is string =>
   typeof value === "string" && value.trim() !== "";
 
 const bearerAuth = (bearerToken: unknown): Auth => {
-  // Headers trims trailing whitespace, so a token carrying it, as one read from
-  // a file often does, has always worked. Drop it before validating.
+  // Headers trims a header value, so a token with whitespace around it, as one
+  // read from a file often has, has always worked. Drop it before validating,
+  // so that the token redacted is the one sent.
   const token = typeof bearerToken === "string"
-    ? bearerToken.replace(/[\t\n\r ]+$/, "")
+    ? bearerToken.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "")
     : bearerToken;
   if (!isNonBlankString(token)) throw new Error(CREDENTIAL_SHAPE);
   assertNoControlCharacters("bearer token", token);
@@ -394,12 +395,15 @@ const assertTrustedOrigin = (
   sessionUrl: URL,
   apiUrl: string,
   allowedOrigin: string | undefined,
+  redact: (text: string) => string,
 ): void => {
   const { origin } = new URL(apiUrl);
   if (origin === sessionUrl.origin || origin === allowedOrigin) return;
+  // The server chose the host, so it could be an echo of the credential.
+  const shown = redact(origin);
   throw originError(
-    `JMAP session names an apiUrl at ${origin}, which is not the session URL's origin; to allow it, set allowedApiOrigin to that origin`,
-    { code: "ERR_JMAP_API_ORIGIN_REFUSED", apiOrigin: origin },
+    `JMAP session names an apiUrl at ${shown}, which is not the session URL's origin; to allow it, set allowedApiOrigin to that origin`,
+    { code: "ERR_JMAP_API_ORIGIN_REFUSED", apiOrigin: shown },
   );
 };
 
@@ -416,8 +420,8 @@ const assertNoDowngrade = (sessionUrl: URL, apiUrl: string): void => {
 /**
  * Creates an authenticated JMAP connection and resolves its mail account.
  * Only the supplied credential is sent, in its own authentication scheme. A
- * session URL holding a username or password is rejected, as is a session loaded
- * over https that names an http API URL. A relative API URL is resolved against
+ * session URL or API URL holding a username or password is rejected, as is a
+ * session loaded over https that names an http API URL. A relative API URL is resolved against
  * the session URL.
  *
  * An API URL on another origin than the session URL is refused unless
@@ -443,18 +447,28 @@ export async function connectJmap(
   } = config;
   const parsedSessionUrl = parseSessionUrl(sessionUrl);
   const allowedOrigin = parseAllowedApiOrigin(config.allowedApiOrigin);
-  const { client, session } = await createSafeClient(
+  const { client, session, redact } = await createSafeClient(
     sessionUrl,
     resolveAuth(bearerToken, username, password),
   );
   assertNoDowngrade(parsedSessionUrl, session.apiUrl);
-  assertTrustedOrigin(parsedSessionUrl, session.apiUrl, allowedOrigin);
+  assertTrustedOrigin(
+    parsedSessionUrl,
+    session.apiUrl,
+    allowedOrigin,
+    redact,
+  );
   const accountId = requestedAccountId ??
     session.primaryAccounts?.["urn:ietf:params:jmap:mail"]!;
   const account = session.accounts[accountId];
 
   if (!account) {
-    throw new Error(`JMAP account not found: ${accountId}`);
+    // An ID from the session is the server's text, so only the caller's is named.
+    throw new Error(
+      requestedAccountId === undefined
+        ? "JMAP account not found: the session names no usable primary mail account"
+        : `JMAP account not found: ${requestedAccountId}`,
+    );
   }
 
   return {
@@ -853,7 +867,7 @@ const getIdentity = async (
   }
   if (isWildcard(identity)) {
     throw new Error(
-      `Identity ${identity.id} is a wildcard address and cannot be used as From`,
+      "The requested identity is a wildcard address and cannot be used as From",
     );
   }
   return identity;

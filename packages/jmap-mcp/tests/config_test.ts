@@ -115,8 +115,15 @@ Deno.test("invalid characters are rejected without printing the value", () => {
   }
 });
 
-Deno.test("trailing whitespace on a bearer token is dropped", () => {
+Deno.test("whitespace around a bearer token is dropped", () => {
   for (const suffix of ["\r\n", "\t", "\n "]) {
+    assertEquals(
+      parseJmapEnvironment({
+        JMAP_SESSION_URL: URL,
+        JMAP_BEARER_TOKEN: `${suffix}${T}`,
+      }).bearerToken,
+      T,
+    );
     const config = parseJmapEnvironment({
       JMAP_SESSION_URL: URL,
       JMAP_BEARER_TOKEN: `${T}${suffix}`,

@@ -49,7 +49,7 @@ const connection = await connectJmap({
 ```
 
 Each call takes exactly one kind of credential. The username must not contain a
-colon, credentials must not contain control characters (trailing whitespace on a
+colon, credentials must not contain control characters (whitespace around a
 bearer token is ignored), and the session URL must not contain a username or
 password. A session loaded over `https` that names an `http` API URL is
 rejected.
