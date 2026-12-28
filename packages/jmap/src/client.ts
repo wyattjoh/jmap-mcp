@@ -55,8 +55,8 @@ export type ConnectJmapInput =
  * An authenticated JMAP connection with resolved account metadata.
  *
  * `client` holds the credential, so never log or serialize the connection. From
- * an https session URL, `client` sends nothing over http. An http upload or
- * download URL does not stop the connection, only its use.
+ * an https session URL, `client` makes no request to an http URL. An http upload
+ * or download URL does not stop the connection, only its use.
  */
 export interface JmapConnection {
   readonly client: JmapClient;

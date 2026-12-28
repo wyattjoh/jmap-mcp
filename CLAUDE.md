@@ -143,10 +143,11 @@ serialization.
   messages name variables, never their values.
 - A connection holds one kind of credential and sends it only in its own scheme.
 - The API URL must be on the session URL's origin unless `allowedApiOrigin`
-  names it, and nothing is sent over http from an https session.
+  names it, and no request is made to an http URL from an https session.
 - No error that leaves `@wyattjoh/jmap` may hold a request, a response or the
   credential. Library errors hold the request, so never rethrow one or keep it
   as a `cause`.
-- Do not expose credentials in MCP responses.
+- Do not expose credentials in MCP responses. Error messages never include a
+  server's response body, except the redacted detail or type of problem details.
 - Preserve capability and read-only checks before registering mutation tools.
 - Validate external input before passing it to the client package.

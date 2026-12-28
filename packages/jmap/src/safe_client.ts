@@ -1,6 +1,7 @@
 import {
   isHttpError,
   isJmapError,
+  isMethodCallError,
   isNetworkError,
   JsonMetaClient,
 } from "json-meta-client";
@@ -19,9 +20,12 @@ export type JmapApi = LibraryClient["api"];
  * It holds the credential, so never log or serialize it. Its errors carry no
  * request, response or credential: a JMAP method error rejects with the
  * server's plain `{ type, description, ... }` object, and any other failure
- * with an `Error`. From an https session URL, nothing is sent to an http URL,
- * including the session's upload and download URLs. Another https origin is
- * accepted for those.
+ * with an `Error`. For a non-2xx response its message holds the HTTP status and,
+ * for problem details only, their redacted detail or type.
+ *
+ * From an https session URL, it makes no request to an http URL, including the
+ * session's upload and download URLs. Another https origin is accepted for
+ * those. Redirects are followed by `fetch`, which this does not check.
  */
 export interface JmapClient {
   /** Batched method calls. */
@@ -72,18 +76,20 @@ const httpError = (
   body: unknown,
   redact: (text: string) => string,
 ): Error => {
-  const error = new Error(message);
   const problem = body as
     | { readonly type?: unknown; readonly detail?: unknown }
     | null
     | undefined;
-  if (typeof problem?.type !== "string") return error;
-  return Object.assign(error, {
-    type: redact(problem.type),
+  // Only problem details are shown: any other body can echo the request.
+  if (typeof problem?.type !== "string") return new Error(message);
+  const type = redact(problem.type);
+  const detail = typeof problem.detail === "string"
+    ? redact(problem.detail)
+    : undefined;
+  return Object.assign(new Error(`${message}: ${detail ?? type}`), {
+    type,
     status,
-    ...(typeof problem.detail === "string" && {
-      detail: redact(problem.detail),
-    }),
+    ...(detail !== undefined && { detail }),
   });
 };
 
@@ -112,6 +118,17 @@ const createSanitizer = (auth: Auth) => {
     }
     // A method error is the server's error object, as callers have always had.
     if (isJmapError(error)) return redactValue(error.cause, redact);
+    // So is one without a string type, which the library does not recognize.
+    // Its other method call errors can hold a whole response, or name a method
+    // the server chose.
+    if (isMethodCallError(error)) {
+      if (error.message !== "Unknown error in method call") {
+        return new Error("JMAP server sent an unexpected method response");
+      }
+      return isRecord(error.responseData)
+        ? redactValue(error.responseData, redact)
+        : new Error("JMAP method call failed");
+    }
     if (error instanceof SyntaxError) return invalidJson();
     return new Error(redact(
       error instanceof Error ? error.message : "JMAP request failed",
@@ -133,10 +150,11 @@ const createSanitizer = (auth: Auth) => {
 // What failed, such as a missing --allow-net. Deno puts the detail of a
 // connection failure in the cause of its "fetch failed" error.
 const failureText = (error: Error): string => {
-  const reason = error.cause instanceof Error ? error.cause.cause : undefined;
-  return reason instanceof Error
-    ? `${error.message}: ${reason.message}`
-    : error.message;
+  const cause = error.cause instanceof Error ? error.cause : undefined;
+  const reasons = [error, cause, cause?.cause].flatMap((reason) =>
+    reason instanceof Error ? [reason.message] : []
+  );
+  return [...new Set(reasons)].join(": ");
 };
 
 const invalidJson = (): Error =>
@@ -162,7 +180,9 @@ const parseSession = (body: string): SessionBody => {
   const session: unknown = JSON.parse(body);
   if (
     !isRecord(session) || !isRecord(session.capabilities) ||
-    !isRecord(session.accounts) || typeof session.apiUrl !== "string"
+    !isRecord(session.accounts) ||
+    !Object.values(session.accounts).every(isRecord) ||
+    typeof session.apiUrl !== "string"
   ) {
     throw new Error(
       "JMAP server did not return a session: expected capabilities, accounts and a string apiUrl",

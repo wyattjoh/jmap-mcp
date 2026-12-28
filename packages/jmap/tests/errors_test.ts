@@ -28,6 +28,9 @@ const modes = [
   },
 ] as const;
 
+const secretsFor = (mode: string): readonly string[] =>
+  modes.find((candidate) => candidate.mode === mode)!.secrets;
+
 const NOT_A_SESSION =
   "JMAP server did not return a session: expected capabilities, accounts and a string apiUrl";
 
@@ -88,7 +91,10 @@ for (const { mode, credential, header, secrets } of modes) {
       "JMAP request failed with HTTP status 400",
     ) as Error & Record<string, unknown>;
 
-    assertEquals(error.message, "JMAP request failed with HTTP status 400");
+    assertEquals(
+      error.message,
+      `JMAP request failed with HTTP status 400: ${error.detail}`,
+    );
     assertEquals(error.type, "urn:ietf:params:jmap:error:limit");
     assertEquals(error.status, 400);
     assert(String(error.detail).startsWith("refused "));
@@ -180,6 +186,7 @@ for (const { mode, credential, header, secrets } of modes) {
         {},
         { ...session, accounts: undefined },
         { ...session, accounts: null },
+        { ...session, accounts: { "account-1": null } },
         { ...session, capabilities: undefined },
         { ...session, apiUrl: 1 },
       ]
@@ -312,3 +319,128 @@ Deno.test("concurrent operations send separate requests", async () => {
   assertEquals(results[1].sent, true);
   assertEquals(batches.map((calls) => calls.length), Array(11).fill(1));
 });
+
+for (const { mode, credential, header } of modes) {
+  Deno.test(`${mode} mode: a problem type stands in for a missing detail`, async () => {
+    await using server = startFakeServer({
+      authorization: header,
+      api: () => Response.json({ type: "urn:dummy" }, { status: 429 }),
+    });
+    const connection = await connectJmap(
+      config(server.sessionUrl, credential),
+    );
+
+    await assertRejects(
+      () => query(connection),
+      Error,
+      "JMAP request failed with HTTP status 429: urn:dummy",
+    );
+  });
+
+  Deno.test(`${mode} mode: a method error without a type keeps its redacted JSON`, async () => {
+    await using server = startFakeServer({
+      authorization: header,
+      api: ([call]) =>
+        Response.json({
+          methodResponses: [["error", { description: header }, call![2]]],
+          sessionState: "state",
+        }),
+    });
+    const connection = await connectJmap(
+      config(server.sessionUrl, credential),
+    );
+
+    const error = await query(connection).then(
+      () => assert(false, "expected a rejection"),
+      (error: unknown) => error,
+    );
+
+    assertEquals(Object.keys(error as object), ["description"]);
+    assertClean(error, secretsFor(mode));
+  });
+
+  Deno.test(`${mode} mode: blob and isolated call failures are sanitized`, async () => {
+    await using server = startFakeServer({
+      authorization: header,
+      session: (origin) => fakeSession(`${origin}/api`, origin),
+      api: () => new Response(header, { status: 500 }),
+    });
+    const connection = await connectJmap(
+      config(server.sessionUrl, credential),
+    );
+    const { client } = connection;
+
+    for (
+      const run of [
+        () => client.blob.upload("x", { accountId: "account-1" }),
+        () =>
+          client.blob.download({
+            accountId: "account-1",
+            blobId: "b",
+            name: "n",
+            type: "text/plain",
+          }),
+        () =>
+          client.isolated((api) => api.Email.get({ accountId: "a", ids: [] })),
+      ] as const
+    ) {
+      const error = await assertRejects(run, Error) as Error;
+      assert(/^JMAP request failed with HTTP status \d+$/.test(error.message));
+      assertClean(error, secretsFor(mode));
+    }
+  });
+}
+
+for (const { mode, credential, header } of modes) {
+  Deno.test(`${mode} mode: an unrecognized method response stays out of the error`, async () => {
+    for (
+      const [response, message] of [
+        [["Email/get", { list: ["private"] }], "unexpected method response"],
+        [["error", null], "JMAP method call failed"],
+        [["error", "private"], "JMAP method call failed"],
+      ] as const
+    ) {
+      await using server = startFakeServer({
+        authorization: header,
+        api: ([call]) =>
+          Response.json({
+            methodResponses: [[...response, call![2]]],
+            sessionState: "state",
+          }),
+      });
+      const connection = await connectJmap(
+        config(server.sessionUrl, credential),
+      );
+
+      const error = await assertRejects(
+        () => query(connection),
+        Error,
+        message,
+      );
+
+      assert(!Deno.inspect(error).includes("private"));
+    }
+  });
+
+  Deno.test(`${mode} mode: a cut off response keeps the reason`, async () => {
+    await using server = startFakeServer({
+      authorization: header,
+      api: () =>
+        new Response(
+          new ReadableStream({
+            start: (controller) => controller.error(new Error("dummy")),
+          }),
+        ),
+    });
+    const connection = await connectJmap(
+      config(server.sessionUrl, credential),
+    );
+
+    const error = await assertRejects(() => query(connection), Error);
+
+    assert(
+      error.message.startsWith("JMAP request failed: Failed to read: "),
+      error.message,
+    );
+  });
+}

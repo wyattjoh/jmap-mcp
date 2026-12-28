@@ -64,10 +64,11 @@ replacing unspecified mailboxes.
 Errors carry no request, response or credential. A JMAP method error rejects
 with the server's plain `{ type, description, ... }` object. Every other failure
 rejects with an `Error`. For a non-2xx response its message names the HTTP
-status, and a problem-details body adds `type`, `status` and `detail`
-properties. A session request answered with 401 or 403 says that the server
-refused it, and a network failure keeps the runtime's reason, such as a missing
-`--allow-net` permission.
+status. A problem-details body also adds its redacted `detail`, or `type` when
+there is none, to the message, with `type`, `status` and `detail` properties. No
+other response body is included. A session request answered with 401 or 403 says
+that the server refused it, and a network failure keeps the runtime's reason,
+such as a missing `--allow-net` permission.
 
 ## Direct calls
 
@@ -90,10 +91,10 @@ An API URL on another origin than the session URL is refused. To allow one, pass
 `allowedApiOrigin`, such as `"https://api.example.com"`, to `connectJmap` with
 either kind of credential.
 
-From an `https` session URL, the client sends nothing to an `http` URL. An
+From an `https` session URL, the client makes no request to an `http` URL. An
 `http` upload or download URL in the session therefore fails when it is used,
 not when connecting. Upload and download URLs on another `https` origin are
-used.
+used. Redirects are followed by `fetch`, which this does not check.
 
 ## Development
 

@@ -52,13 +52,18 @@ export const startFakeServer = (options: FakeServerOptions) => {
         path: pathname,
         authorization,
       });
-      const body = request.method === "POST"
+      const body = request.method === "POST" && pathname === "/api"
         ? await request.json() as { methodCalls: MethodCall[] }
         : undefined;
 
       if (authorization !== options.authorization) {
         return options.unauthorized?.() ??
           new Response(null, { status: 401 });
+      }
+      if (
+        pathname.startsWith("/upload/") || pathname.startsWith("/download/")
+      ) {
+        return new Response(authorization, { status: 500 });
       }
       if (body !== undefined) {
         if (options.api) return options.api(body.methodCalls);
