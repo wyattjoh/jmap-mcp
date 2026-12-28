@@ -19,8 +19,9 @@ export type JmapApi = LibraryClient["api"];
  * It holds the credential, so never log or serialize it. Its errors carry no
  * request, response or credential: a JMAP method error rejects with the
  * server's plain `{ type, description, ... }` object, and any other failure
- * with an `Error`. The session's upload and download URLs are not checked
- * against the session URL.
+ * with an `Error`. From an https session URL, nothing is sent to an http URL,
+ * including the session's upload and download URLs. Another https origin is
+ * accepted for those.
  */
 export interface JmapClient {
   /** Batched method calls. */
@@ -223,6 +224,21 @@ const guardApi = (
   ) as JmapApi;
 };
 
+// Covers every URL the session names, after any template is expanded. The
+// library sends nothing when a beforeFetch hook throws.
+const tlsHook = (sessionUrl: string) => {
+  const secure = new URL(sessionUrl).protocol === "https:";
+
+  return ({ httpRequest }: { httpRequest: Request }): Request => {
+    if (secure && new URL(httpRequest.url).protocol === "http:") {
+      throw new Error(
+        "refusing to send credentials to an http URL from an https session, without TLS",
+      );
+    }
+    return httpRequest;
+  };
+};
+
 /**
  * Builds the client a connection exposes, and loads its session. Every failure,
  * including this first load, is sanitized.
@@ -241,7 +257,10 @@ export const createSafeClient = async (sessionUrl: string, auth: Auth) => {
       capabilities: ["mail", "submission"],
       // The default prints to the console.
       onWarning: () => {},
-      hooks: { afterFetch: [sessionHook(sessionUrl)] },
+      hooks: {
+        beforeFetch: [tlsHook(sessionUrl)],
+        afterFetch: [sessionHook(sessionUrl)],
+      },
     });
     const client: JmapClient = {
       api: guardApi(library.api, sanitize),

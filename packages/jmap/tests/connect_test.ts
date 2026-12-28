@@ -3,6 +3,7 @@ import {
   connectJmap,
   type ConnectJmapInput,
   getMailboxes,
+  type JmapConnection,
   type JmapConnectionConfig,
 } from "../mod.ts";
 import { fakeSession, startFakeServer } from "./fake_server.ts";
@@ -323,5 +324,69 @@ for (const { mode, config, header } of modes) {
     assertEquals(server.requests.slice(1), [
       { method: "POST", path: "/api", authorization: header },
     ]);
+  });
+}
+
+// Answers every request, so that anything sent over https or http is recorded.
+const withBlobSession = async (
+  blobOrigin: string,
+  run: (sent: Request[]) => Promise<void>,
+) => {
+  const original = globalThis.fetch;
+  const sent: Request[] = [];
+  globalThis.fetch = (input) => {
+    sent.push(input as Request);
+    return Promise.resolve(
+      Response.json(fakeSession("https://mail.example.test/api", blobOrigin)),
+    );
+  };
+  try {
+    await run(sent);
+  } finally {
+    globalThis.fetch = original;
+  }
+};
+
+const useBlobs = ({ client }: JmapConnection) => [
+  () => client.blob.upload("x", { accountId: "account-1" }),
+  () =>
+    client.blob.download({
+      accountId: "account-1",
+      blobId: "b",
+      name: "n",
+      type: "text/plain",
+    }),
+];
+
+for (const { mode, config, header } of modes) {
+  Deno.test(`${mode} mode sends nothing to http blob URLs from an https session`, async () => {
+    await withBlobSession("http://mail.example.test", async (sent) => {
+      const connection = await connectJmap(config(SECURE_URL));
+
+      for (const run of useBlobs(connection)) {
+        await assertRejects(run, Error, "without TLS");
+      }
+
+      assertEquals(sent.map((r) => r.url), [SECURE_URL]);
+    });
+  });
+
+  Deno.test(`${mode} mode sends blobs to another https origin`, async () => {
+    await withBlobSession("https://blobs.example.test", async (sent) => {
+      const connection = await connectJmap(config(SECURE_URL));
+
+      for (const run of useBlobs(connection)) await run();
+
+      assertEquals(
+        sent.slice(1).map((r) => [
+          new URL(r.url).origin,
+          r.headers.get("authorization"),
+        ]),
+        [
+          ["https://blobs.example.test", header],
+          ["https://blobs.example.test", header],
+        ],
+      );
+    });
   });
 }
