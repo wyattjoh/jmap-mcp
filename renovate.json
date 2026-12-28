@@ -1,10 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": [
-    "config:recommended",
-    "github>Omochice/renovate-config//deno/npm",
-    "github>Omochice/renovate-config//deno/jsr"
-  ],
+  "extends": ["config:recommended"],
   "packageRules": [
     {
       "description": "Group all non-major updates into a single PR",
