@@ -190,12 +190,13 @@ preferable to your account password because you can revoke it separately.
 Set exactly one kind of credential: `JMAP_BEARER_TOKEN`, or both `JMAP_USERNAME`
 and `JMAP_PASSWORD`. Any other combination stops the server before it sends a
 request. Empty values count as unset, and credentials must not contain control
-characters (whitespace around the bearer token is ignored). The session URL must
-not contain a username or password. A session loaded over `https` that names an
-`http` API URL is refused, and the credential is never sent from an `https`
-session to an `http` URL. From an `https` session, a redirected API call or
-upload fails, and a redirect that ends on `http` is refused. Upload and download
-URLs on another `https` origin receive the credential.
+characters (whitespace around the bearer token is ignored). Neither the session
+URL nor the API URL the session names may contain a username or password. A
+session loaded over `https` that names an `http` API URL is refused, and the
+credential is never sent from an `https` session to an `http` URL. From an
+`https` session, a redirected API call or upload fails, and a redirect that ends
+on `http` is refused. Upload and download URLs on another `https` origin receive
+the credential.
 
 An API URL on another origin (scheme, host and port) than the session URL is
 refused. If your server's API is on another origin, set
@@ -337,6 +338,10 @@ Delete emails permanently (cannot be undone). Prefer moving to Trash via
 
 Send a new email. Requires either `textBody` or `htmlBody` (or both).
 
+Sending and replying need a mailbox with the `drafts` role and a sending
+identity. The message moves to the Sent mailbox when there is one. A result with
+a `warning` was sent but may still be in Drafts: **do not send it again**.
+
 **Parameters:**
 
 - `to`: Array of recipients (`name` optional, `email` required)
@@ -345,8 +350,8 @@ Send a new email. Requires either `textBody` or `htmlBody` (or both).
 - `subject`: Email subject
 - `textBody` (optional): Plain text body
 - `htmlBody` (optional): HTML body
-- `identityId` (optional): JMAP identity ID to send from (uses server default if
-  omitted)
+- `identityId` (optional): JMAP identity ID to send from. If omitted, the first
+  identity that is not a wildcard (`*@domain`) is used
 
 #### `reply_to_email`
 
@@ -356,12 +361,13 @@ threading headers (In-Reply-To, References).
 **Parameters:**
 
 - `emailId`: ID of email to reply to
-- `replyAll` (optional): Include all original recipients (default: false)
+- `replyAll` (optional): Also reply to the original recipients, leaving out your
+  own address (default: false)
 - `subject` (optional): Custom reply subject (defaults to `Re: <original>`)
 - `textBody` (optional): Plain text body
 - `htmlBody` (optional): HTML body
-- `identityId` (optional): JMAP identity ID to send from (uses server default if
-  omitted)
+- `identityId` (optional): JMAP identity ID to send from. If omitted, the first
+  identity that is not a wildcard (`*@domain`) is used
 
 ## JMAP Server Compatibility
 
@@ -408,7 +414,7 @@ the MCP package.
 
 - All input is validated using Zod schemas
 - Environment variables are used for sensitive configuration
-- No secrets are logged or exposed in responses
+- Credentials are never logged, and are redacted from server error text
 - Follows JMAP security best practices
 
 ## Contributing

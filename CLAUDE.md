@@ -119,13 +119,13 @@ tools require the JMAP submission capability and a writable account.
 ## Testing
 
 Client tests exercise exported `@wyattjoh/jmap` functions through their public
-interface, with a structural fake connection for operations and local
-`Deno.serve` servers (`tests/fake_server.ts`) for connecting. MCP tests use
-`InMemoryTransport` and verify tool contracts independently of transport I/O.
-`startup_test.ts` runs the server as a subprocess against a local server, which
-needs `--allow-run=deno` (set in `deno task test`). Add behavior tests at the
-client seam first, then adapter tests for schemas, registration, or
-serialization.
+interface, with a structural fake connection or local `Deno.serve` servers for
+operations (`tests/submission_server.ts` for sending) and `tests/fake_server.ts`
+for connecting. MCP tests use `InMemoryTransport` and verify tool contracts
+independently of transport I/O. `startup_test.ts` runs the server as a
+subprocess against a local server, which needs `--allow-run=deno` (set in
+`deno task test`). Add behavior tests at the client seam first, then adapter
+tests for schemas, registration, or serialization.
 
 ## JMAP Considerations
 
@@ -151,7 +151,14 @@ serialization.
 - No error that leaves `@wyattjoh/jmap` may hold a request, a response or the
   credential. Library errors hold the request, so never rethrow one or keep it
   as a `cause`.
-- Do not expose credentials in MCP responses. Error messages never include a
-  server's response body, except the redacted detail or type of problem details.
+- Do not expose credentials in MCP responses. Of a server's response body,
+  errors hold only the type, detail and limit of problem details and JMAP
+  method-error objects, both of which reach tool output, redacted.
+- No request is made to a URL holding a username or password (a redirect's
+  `Location` is not checked). Server-supplied IDs stay out of our messages.
+- Redaction (`src/safe_client.ts`) also covers the rejected entries of `set`
+  responses. It finds exact copies and encoded or re-cased forms, not truncated
+  or otherwise transformed ones; do not promise more. Mail content is not
+  redacted.
 - Preserve capability and read-only checks before registering mutation tools.
 - Validate external input before passing it to the client package.

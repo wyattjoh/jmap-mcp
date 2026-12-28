@@ -75,7 +75,7 @@ export function registerEmailSubmissionTools(
 ): void {
   server.tool(
     "send_email",
-    "Send a new email. Requires either textBody or htmlBody (or both). The identityId parameter is optional — if omitted, the server uses the default sending identity.",
+    "Send a new email. Requires either textBody or htmlBody (or both). Needs a mailbox with the drafts role and a sending identity; if identityId is omitted, the first identity that is not a wildcard is used. A result with a warning was sent and must not be sent again.",
     SendEmailSchema.shape,
     async (args: z.infer<typeof SendEmailSchema>) => {
       try {
@@ -98,7 +98,7 @@ export function registerEmailSubmissionTools(
 
   server.tool(
     "reply_to_email",
-    "Reply to an existing email. Automatically sets correct To/CC, subject (Re: prefix), and threading headers (In-Reply-To, References). Use replyAll=true to include all original recipients. The identityId parameter is optional — if omitted, the server uses the default sending identity.",
+    "Reply to an existing email. Automatically sets correct To/CC, subject (Re: prefix), and threading headers (In-Reply-To, References). Use replyAll=true to also reply to the original recipients, leaving out your own address. Needs a mailbox with the drafts role and a sending identity; if identityId is omitted, the first identity that is not a wildcard is used. A result with a warning was sent and must not be sent again.",
     ReplyToEmailSchema.shape,
     async (args: z.infer<typeof ReplyToEmailSchema>) => {
       try {
