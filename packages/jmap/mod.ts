@@ -16,6 +16,7 @@ export {
 
 export type {
   AddedEmail,
+  ConnectJmapInput,
   DeleteEmailsInput,
   DeleteEmailsResult,
   Email,
@@ -30,6 +31,7 @@ export type {
   GetSearchUpdatesResult,
   GetThreadsInput,
   GetThreadsResult,
+  JmapBasicConnectionConfig,
   JmapConnection,
   JmapConnectionConfig,
   Mailbox,

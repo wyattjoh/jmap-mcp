@@ -1,0 +1,66 @@
+/**
+ * A local JMAP server that records every request it receives.
+ */
+export interface RecordedRequest {
+  readonly method: string;
+  readonly path: string;
+  readonly authorization: string | null;
+}
+
+export interface FakeServerOptions {
+  /** The only Authorization header that is accepted. */
+  readonly authorization: string;
+  /** Response for any other Authorization header. */
+  readonly unauthorized?: (() => Response) | undefined;
+}
+
+const MAIL = "urn:ietf:params:jmap:mail";
+
+export const fakeSession = (apiUrl: string) => ({
+  apiUrl,
+  capabilities: { "urn:ietf:params:jmap:core": {}, [MAIL]: {} },
+  accounts: {
+    "account-1": { isReadOnly: false, accountCapabilities: { [MAIL]: {} } },
+    "account-2": { isReadOnly: true, accountCapabilities: { [MAIL]: {} } },
+  },
+  primaryAccounts: { [MAIL]: "account-1" },
+});
+
+export const startFakeServer = (options: FakeServerOptions) => {
+  const requests: RecordedRequest[] = [];
+  const server = Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen: () => {} },
+    async (request) => {
+      const { pathname, origin } = new URL(request.url);
+      const authorization = request.headers.get("authorization");
+      requests.push({
+        method: request.method,
+        path: pathname,
+        authorization,
+      });
+      const body = request.method === "POST"
+        ? await request.json() as { methodCalls: [string, unknown, string][] }
+        : undefined;
+
+      if (authorization !== options.authorization) {
+        return options.unauthorized?.() ??
+          new Response(null, { status: 401 });
+      }
+      if (body !== undefined) {
+        const [method, , callId] = body.methodCalls[0]!;
+        const result = { ids: [], list: [], position: 0, total: 0 };
+        return Response.json({
+          methodResponses: [[method, result, callId]],
+          sessionState: "state",
+        });
+      }
+      return Response.json(fakeSession(`${origin}/api`));
+    },
+  );
+
+  return {
+    sessionUrl: `http://127.0.0.1:${server.addr.port}/.well-known/jmap`,
+    requests,
+    [Symbol.asyncDispose]: () => server.shutdown(),
+  };
+};

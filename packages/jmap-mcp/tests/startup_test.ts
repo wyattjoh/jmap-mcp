@@ -1,0 +1,100 @@
+import { assert, assertEquals, assertStringIncludes } from "@std/assert";
+import { startFakeServer } from "../../jmap/tests/fake_server.ts";
+
+const NARROW = [
+  "JMAP_SESSION_URL",
+  "JMAP_BEARER_TOKEN",
+  "JMAP_ACCOUNT_ID",
+  "JMAP_MCP_DEBUG",
+];
+const FULL = [...NARROW, "JMAP_USERNAME", "JMAP_PASSWORD"];
+
+// Runs the server until it reports that it is ready or exits.
+const startServer = async (
+  allowEnv: readonly string[],
+  env: Record<string, string>,
+) => {
+  const inherited = Object.fromEntries(
+    ["PATH", "HOME", "DENO_DIR", "XDG_CACHE_HOME"].flatMap((name) => {
+      const value = Deno.env.get(name);
+      return value === undefined ? [] : [[name, value]];
+    }),
+  );
+  const child = new Deno.Command("deno", {
+    args: [
+      "run",
+      "--no-prompt",
+      "--allow-net=127.0.0.1",
+      `--allow-env=${allowEnv.join(",")}`,
+      new URL("../src/mod.ts", import.meta.url).href,
+    ],
+    clearEnv: true,
+    env: { ...inherited, ...env },
+    stdin: "piped",
+    stdout: "null",
+    stderr: "piped",
+    signal: AbortSignal.timeout(60_000),
+  }).spawn();
+
+  let stderr = "";
+  let ready = false;
+  for await (
+    const chunk of child.stderr.pipeThrough(new TextDecoderStream())
+  ) {
+    stderr += chunk;
+    if (!ready && stderr.includes("running on stdio")) {
+      ready = true;
+      child.kill();
+    }
+  }
+  await child.stdin.close().catch(() => {});
+  const { code } = await child.status;
+  return { ready, code, stderr };
+};
+
+Deno.test("a bearer setup starts with the narrow --allow-env list", async () => {
+  await using server = startFakeServer({
+    authorization: "Bearer dummy-token",
+  });
+
+  const result = await startServer(NARROW, {
+    JMAP_SESSION_URL: server.sessionUrl,
+    JMAP_BEARER_TOKEN: "dummy-token",
+  });
+
+  assert(result.ready, result.stderr);
+  assertEquals(server.requests.map((r) => r.authorization), [
+    "Bearer dummy-token",
+  ]);
+});
+
+Deno.test("a Basic setup starts and sends only Basic", async () => {
+  // base64("dummy-user:dummy-pass")
+  const header = "Basic ZHVtbXktdXNlcjpkdW1teS1wYXNz";
+  await using server = startFakeServer({ authorization: header });
+
+  const result = await startServer(FULL, {
+    JMAP_SESSION_URL: server.sessionUrl,
+    JMAP_BEARER_TOKEN: "",
+    JMAP_USERNAME: "dummy-user",
+    JMAP_PASSWORD: "dummy-pass",
+  });
+
+  assert(result.ready, result.stderr);
+  assertEquals(server.requests.map((r) => r.authorization), [header]);
+});
+
+Deno.test("mixed credentials stop startup before any request", async () => {
+  await using server = startFakeServer({ authorization: "unused" });
+
+  const result = await startServer(FULL, {
+    JMAP_SESSION_URL: server.sessionUrl,
+    JMAP_BEARER_TOKEN: "dummy-token",
+    JMAP_PASSWORD: "dummy-pass",
+  });
+
+  assertEquals(result.code, 1);
+  assertStringIncludes(result.stderr, "Conflicting credentials");
+  assert(!result.stderr.includes("dummy-"));
+  assertEquals(server.requests, []);
+});

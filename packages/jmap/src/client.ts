@@ -14,17 +14,44 @@ import type {
 import type { GetEmailArguments } from "jmap-jam";
 
 /**
- * Connection details for a JMAP server.
+ * Connection details for a JMAP server that takes a bearer token, such as an API
+ * key or OAuth access token.
  */
 export interface JmapConnectionConfig {
   readonly sessionUrl: string;
   readonly bearerToken: string;
-  readonly username?: string;
   readonly accountId: string | undefined;
 }
 
 /**
+ * Connects with HTTP Basic authentication, such as a password or app password.
+ * The username must not contain a colon, and neither value may contain control
+ * characters.
+ */
+export interface JmapBasicConnectionConfig {
+  readonly sessionUrl: string;
+  readonly username: string;
+  readonly password: string;
+  readonly bearerToken?: undefined;
+  readonly accountId: string | undefined;
+}
+
+/**
+ * Settings accepted by `connectJmap`, holding exactly one kind of credential.
+ */
+export type ConnectJmapInput =
+  | (JmapConnectionConfig & {
+    readonly username?: undefined;
+    readonly password?: undefined;
+  })
+  | JmapBasicConnectionConfig;
+
+/**
  * An authenticated JMAP connection with resolved account metadata.
+ *
+ * `client` holds the credential, so never log or serialize the connection. The
+ * check that refuses to move from https to http covers the session's `apiUrl`
+ * only, not its upload, download or event source URLs.
  */
 export interface JmapConnection {
   readonly client: JamClient;
@@ -219,8 +246,12 @@ export interface GetSearchUpdatesResult {
  * Result of an email update operation.
  */
 export interface UpdateEmailsResult {
-  readonly updated: Readonly<Record<string, Email | null | undefined>> | null;
-  readonly notUpdated: Readonly<Record<string, SetError | undefined>> | null;
+  readonly updated:
+    | Readonly<Record<string, Email | null | undefined>>
+    | null;
+  readonly notUpdated:
+    | Readonly<Record<string, SetError | undefined>>
+    | null;
 }
 
 /**
@@ -228,7 +259,9 @@ export interface UpdateEmailsResult {
  */
 export interface DeleteEmailsResult {
   readonly destroyed: readonly string[] | null;
-  readonly notDestroyed: Readonly<Record<string, SetError | undefined>> | null;
+  readonly notDestroyed:
+    | Readonly<Record<string, SetError | undefined>>
+    | null;
 }
 
 /**
@@ -247,30 +280,152 @@ export interface ReplyToEmailResult extends SendEmailResult {
   readonly replyAll: boolean;
 }
 
+const CONTROL_CHARACTER = /\p{Cc}/u;
+
+const assertNoControlCharacters = (name: string, value: string): void => {
+  if (CONTROL_CHARACTER.test(value)) {
+    throw new Error(`JMAP ${name} must not contain control characters`);
+  }
+};
+
+const basicAuthHeader = (username: string, password: string): string => {
+  if (username.includes(":")) {
+    throw new Error("JMAP username must not contain a colon");
+  }
+  assertNoControlCharacters("username", username);
+  assertNoControlCharacters("password", password);
+
+  const bytes = new TextEncoder().encode(`${username}:${password}`);
+  return `Basic ${
+    btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""))
+  }`;
+};
+
+const CREDENTIAL_SHAPE =
+  "Provide either a non-empty bearerToken, or a non-empty username and password";
+
+const isNonEmptyString = (value: unknown): value is string =>
+  typeof value === "string" && value !== "";
+
+const createBearerClient = (
+  sessionUrl: string,
+  bearerToken: unknown,
+): JamClient => {
+  // Headers trims trailing whitespace, so a token carrying it, as one read from
+  // a file often does, has always worked. Drop it before validating.
+  const token = typeof bearerToken === "string"
+    ? bearerToken.replace(/[\t\n\r ]+$/, "")
+    : bearerToken;
+  if (!isNonEmptyString(token)) throw new Error(CREDENTIAL_SHAPE);
+  assertNoControlCharacters("bearer token", token);
+  return new JamClient({ sessionUrl, bearerToken: token });
+};
+
+const createBasicClient = async (
+  sessionUrl: string,
+  username: string,
+  password: string,
+): Promise<JamClient> => {
+  const authHeader = basicAuthHeader(username, password);
+
+  // The JamClient constructor always requests the session with a Bearer header
+  // and has no option for another scheme. Giving it the password would send it
+  // as a token, and replacing its session promise would leave a rejection
+  // unhandled. Point it at an inline placeholder without a secret, let that
+  // settle, then load the real session with the Basic header.
+  const client = new JamClient({
+    sessionUrl: "data:application/json,{}",
+    bearerToken: "",
+  });
+  await client.session;
+  client.authHeader = authHeader;
+  client.session = JamClient.loadSession(sessionUrl, authHeader);
+  return client;
+};
+
+const createClient = (
+  sessionUrl: string,
+  bearerToken: unknown,
+  username: unknown,
+  password: unknown,
+): Promise<JamClient> => {
+  if (username === undefined && password === undefined) {
+    return Promise.resolve(createBearerClient(sessionUrl, bearerToken));
+  }
+  // Untyped callers can pass shapes that the types rule out.
+  if (
+    bearerToken !== undefined || !isNonEmptyString(username) ||
+    !isNonEmptyString(password)
+  ) {
+    throw new Error(CREDENTIAL_SHAPE);
+  }
+  return createBasicClient(sessionUrl, username, password);
+};
+
+// Parse errors from URL quote their input, so replace them with fixed messages.
+const parseUrl = (url: string, base: URL | undefined, message: string): URL => {
+  try {
+    return new URL(url, base);
+  } catch {
+    throw new Error(message);
+  }
+};
+
+const parseSessionUrl = (sessionUrl: string): URL => {
+  const url = parseUrl(
+    sessionUrl,
+    undefined,
+    "JMAP session URL is not a valid URL",
+  );
+  if (url.username !== "" || url.password !== "") {
+    throw new Error("JMAP session URL must not contain a username or password");
+  }
+  return url;
+};
+
+const assertNoDowngrade = (sessionUrl: URL, apiUrl: string): void => {
+  const api = parseUrl(
+    apiUrl,
+    sessionUrl,
+    "JMAP session names an invalid apiUrl",
+  );
+  if (sessionUrl.protocol === "https:" && api.protocol === "http:") {
+    throw new Error(
+      "JMAP session loaded over https names an http apiUrl; refusing to send credentials without TLS",
+    );
+  }
+};
+
 /**
  * Creates an authenticated JMAP connection and resolves its mail account.
+ * Only the supplied credential is sent, in its own authentication scheme. A
+ * session URL holding a username or password is rejected, as is a session loaded
+ * over https that names an http API URL.
  *
- * @param config JMAP session URL, bearer token (or Basic password), optional username, and optional account override.
+ * @param config JMAP session URL, either a bearer token or a username and
+ * password, and an optional account override.
  * @returns The connected client and resolved account capabilities.
  */
 export async function connectJmap(
-  config: JmapConnectionConfig,
+  config: ConnectJmapInput,
 ): Promise<JmapConnection> {
-  const client = new JamClient({
-    sessionUrl: config.sessionUrl,
-    bearerToken: config.bearerToken,
-  });
-
-  if (config.username !== undefined) {
-    const basicHeader = `Basic ${btoa(
-      `${config.username}:${config.bearerToken}`,
-    )}`;
-    client.authHeader = basicHeader;
-    client.session = JamClient.loadSession(config.sessionUrl, basicHeader);
-  }
-
+  const {
+    sessionUrl,
+    bearerToken,
+    username,
+    password,
+    accountId: requestedAccountId,
+  } = config;
+  const parsedSessionUrl = parseSessionUrl(sessionUrl);
+  const client = await createClient(
+    sessionUrl,
+    bearerToken,
+    username,
+    password,
+  );
   const session = await client.session;
-  const accountId = config.accountId ?? (await client.getPrimaryAccount());
+  assertNoDowngrade(parsedSessionUrl, session.apiUrl);
+  const accountId = requestedAccountId ?? await client.getPrimaryAccount();
   const account = session.accounts[accountId];
 
   if (!account) {
@@ -364,15 +519,17 @@ export async function getEmails(
 ): Promise<GetEmailsResult> {
   const properties = input.properties ? [...input.properties] : undefined;
   const wantsBody = !properties || properties.includes("bodyValues");
-  const [result] = await connection.client.api.Email.get({
-    accountId: connection.accountId,
-    ids: [...input.ids],
-    ...(properties && { properties }),
-    fetchTextBodyValues:
-      wantsBody && (!properties || properties.includes("textBody")),
-    fetchHTMLBodyValues:
-      wantsBody && (!properties || properties.includes("htmlBody")),
-  } satisfies GetEmailArguments);
+  const [result] = await connection.client.api.Email.get(
+    {
+      accountId: connection.accountId,
+      ids: [...input.ids],
+      ...(properties && { properties }),
+      fetchTextBodyValues: wantsBody &&
+        (!properties || properties.includes("textBody")),
+      fetchHTMLBodyValues: wantsBody &&
+        (!properties || properties.includes("htmlBody")),
+    } satisfies GetEmailArguments,
+  );
 
   return {
     emails: result.list as readonly Email[],
@@ -417,13 +574,12 @@ export async function getEmailChanges(
     ...(input.maxChanges !== undefined && { maxChanges: input.maxChanges }),
   });
   const changedIds = [...changes.created, ...changes.updated];
-  const fetched =
-    input.fetchEmails && changedIds.length > 0
-      ? await getEmails(connection, {
-          ids: changedIds,
-          properties: input.properties,
-        })
-      : undefined;
+  const fetched = input.fetchEmails && changedIds.length > 0
+    ? await getEmails(connection, {
+      ids: changedIds,
+      properties: input.properties,
+    })
+    : undefined;
 
   return {
     oldState: changes.oldState,
@@ -490,7 +646,9 @@ export async function markEmails(
       "keywords/$flagged": input.flagged ? true : null,
     }),
   };
-  const update = Object.fromEntries(input.ids.map((id) => [id, patch]));
+  const update = Object.fromEntries(
+    input.ids.map((id) => [id, patch]),
+  );
   const [result] = await connection.client.api.Email.set({
     accountId: connection.accountId,
     update,
@@ -538,7 +696,9 @@ export async function patchEmailMailboxes(
   connection: JmapConnection,
   input: PatchEmailMailboxesInput,
 ): Promise<UpdateEmailsResult> {
-  if (input.addMailboxIds.length === 0 && input.removeMailboxIds.length === 0) {
+  if (
+    input.addMailboxIds.length === 0 && input.removeMailboxIds.length === 0
+  ) {
     throw new Error("At least one mailbox change must be provided");
   }
 
@@ -562,7 +722,9 @@ export async function patchEmailMailboxes(
       ]),
     ),
   };
-  const update = Object.fromEntries(input.ids.map((id) => [id, patch]));
+  const update = Object.fromEntries(
+    input.ids.map((id) => [id, patch]),
+  );
   const [result] = await connection.client.api.Email.set({
     accountId: connection.accountId,
     update,
@@ -670,7 +832,7 @@ export function sendEmail(
       to: [...input.to],
       ...(input.cc && { cc: [...input.cc] }),
       ...(input.bcc && { bcc: [...input.bcc] }),
-      keywords: { $draft: true },
+      keywords: { "$draft": true },
       bodyValues: createBodyValues(input.textBody, input.htmlBody),
       attachments: [],
     },
@@ -710,14 +872,11 @@ export async function replyToEmail(
   const original = originalResult.list[0];
   if (!original) throw new Error("Original email not found");
 
-  const to = original.replyTo?.length
-    ? original.replyTo
-    : (original.from ?? []);
+  const to = original.replyTo?.length ? original.replyTo : original.from ?? [];
   const cc = input.replyAll
     ? [...(original.to ?? []), ...(original.cc ?? [])]
     : [];
-  const subject =
-    input.subject ??
+  const subject = input.subject ??
     (original.subject?.startsWith("Re: ")
       ? original.subject
       : `Re: ${original.subject}`);
@@ -730,7 +889,7 @@ export async function replyToEmail(
       ...(input.identityId && { from: [{ email: input.identityId }] }),
       to,
       cc,
-      keywords: { $draft: true },
+      keywords: { "$draft": true },
       attachments: [],
       inReplyTo: [original.id],
       references: original.references

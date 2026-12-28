@@ -1,0 +1,310 @@
+import { assert, assertEquals, assertRejects } from "@std/assert";
+import {
+  connectJmap,
+  type ConnectJmapInput,
+  getMailboxes,
+  type JmapConnectionConfig,
+} from "../mod.ts";
+import { fakeSession, startFakeServer } from "./fake_server.ts";
+
+const BEARER = "Bearer dummy-token";
+// base64("user@example.com:dummy:pass")
+const BASIC = "Basic dXNlckBleGFtcGxlLmNvbTpkdW1teTpwYXNz";
+
+const bearer = (sessionUrl: string): ConnectJmapInput => ({
+  sessionUrl,
+  bearerToken: "dummy-token",
+  accountId: undefined,
+});
+
+const basic = (sessionUrl: string): ConnectJmapInput => ({
+  sessionUrl,
+  username: "user@example.com",
+  password: "dummy:pass",
+  accountId: undefined,
+});
+
+const modes = [
+  { mode: "bearer", config: bearer, header: BEARER },
+  { mode: "Basic", config: basic, header: BASIC },
+] as const;
+
+for (const { mode, config, header } of modes) {
+  Deno.test(`${mode} mode sends one session request and reuses the scheme`, async () => {
+    await using server = startFakeServer({ authorization: header });
+
+    const connection = await connectJmap(config(server.sessionUrl));
+    assertEquals(server.requests, [
+      { method: "GET", path: "/.well-known/jmap", authorization: header },
+    ]);
+
+    await getMailboxes(connection, {
+      parentId: undefined,
+      limit: 10,
+      position: 0,
+    });
+    // getMailboxes makes a query request and then a get request.
+    const call = { method: "POST", path: "/api", authorization: header };
+    assertEquals(server.requests.slice(1), [call, call]);
+  });
+}
+
+const unauthorizedBodies = {
+  empty: () => new Response(null, { status: 401 }),
+  text: () => new Response("Unauthorized", { status: 401 }),
+  HTML: () =>
+    new Response("<html>401</html>", {
+      status: 401,
+      headers: { "content-type": "text/html" },
+    }),
+};
+
+for (const { mode, config, header } of modes) {
+  for (const [body, unauthorized] of Object.entries(unauthorizedBodies)) {
+    Deno.test(`${mode} mode rejects cleanly on a ${body} 401`, async () => {
+      await using server = startFakeServer({
+        authorization: "something else",
+        unauthorized,
+      });
+
+      const error = await assertRejects(
+        () => connectJmap(config(server.sessionUrl)),
+        Error,
+      );
+      // Give an abandoned request time to reject, which would fail this test.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      for (
+        const secret of ["dummy-token", "dummy:pass", header.split(" ")[1]!]
+      ) {
+        assert(!`${error.message}\n${error.stack}`.includes(secret));
+      }
+      assertEquals(server.requests.map((r) => r.authorization), [header]);
+    });
+  }
+}
+
+for (const suffix of ["\r\n", "\t", "\n "]) {
+  Deno.test(`a bearer token ending in ${JSON.stringify(suffix)} is trimmed`, async () => {
+    await using server = startFakeServer({ authorization: BEARER });
+
+    await connectJmap({
+      sessionUrl: server.sessionUrl,
+      bearerToken: `dummy-token${suffix}`,
+      accountId: undefined,
+    });
+
+    assertEquals(server.requests.map((r) => r.authorization), [BEARER]);
+  });
+}
+
+Deno.test("Basic credentials are encoded as UTF-8", async () => {
+  // base64 of the UTF-8 bytes of "jos\u{e9}:p\u{e4}ss\u{20ac}"
+  const header = "Basic am9zw6k6cMOkc3Pigqw=";
+  await using server = startFakeServer({ authorization: header });
+
+  await connectJmap({
+    sessionUrl: server.sessionUrl,
+    username: "jos\u{e9}",
+    password: "p\u{e4}ss\u{20ac}",
+    accountId: undefined,
+  });
+
+  assertEquals(server.requests.map((r) => r.authorization), [header]);
+});
+
+Deno.test("an explicit accountId is used in Basic mode", async () => {
+  await using server = startFakeServer({ authorization: BASIC });
+
+  const connection = await connectJmap({
+    ...basic(server.sessionUrl),
+    accountId: "account-2",
+  });
+
+  assertEquals(connection.accountId, "account-2");
+  assertEquals(connection.isReadOnly, true);
+});
+
+const SHAPE =
+  "Provide either a non-empty bearerToken, or a non-empty username and password";
+
+const rejected: ReadonlyArray<[string, Record<string, unknown>, string]> = [
+  [
+    "a colon in the username",
+    { username: "dummy:user", password: "dummy-pass" },
+    "JMAP username must not contain a colon",
+  ],
+  [
+    "a control character in the username",
+    { username: "dummy\nuser", password: "dummy-pass" },
+    "JMAP username must not contain control characters",
+  ],
+  [
+    "a control character in the password",
+    { username: "dummy-user", password: "dummy\r\npass" },
+    "JMAP password must not contain control characters",
+  ],
+  [
+    "a control character in the token",
+    { bearerToken: "dummy\r\ntoken" },
+    "JMAP bearer token must not contain control characters",
+  ],
+  [
+    "a token together with a password",
+    { bearerToken: "dummy-token", password: "dummy-pass" },
+    SHAPE,
+  ],
+  [
+    "a username without a password",
+    { username: "dummy-user" },
+    SHAPE,
+  ],
+  ["a token together with a username and password", {
+    bearerToken: "dummy-token",
+    username: "dummy-user",
+    password: "dummy-pass",
+  }, SHAPE],
+  ["no credential", {}, SHAPE],
+  ["an empty token", { bearerToken: "" }, SHAPE],
+  ["an empty username", { username: "", password: "dummy-pass" }, SHAPE],
+  ["a null password", { username: "dummy-user", password: null }, SHAPE],
+];
+
+for (const [name, credentials, message] of rejected) {
+  Deno.test(`connectJmap rejects ${name} before any request`, async () => {
+    await using server = startFakeServer({ authorization: BASIC });
+
+    const error = await assertRejects(
+      () =>
+        connectJmap({
+          sessionUrl: server.sessionUrl,
+          accountId: undefined,
+          ...credentials,
+        } as unknown as ConnectJmapInput),
+      Error,
+    );
+
+    assertEquals(error.message, message);
+    assertEquals(server.requests, []);
+  });
+}
+
+// Serves a session for an https URL without needing a certificate.
+const withSessionApiUrl = async (
+  apiUrl: string,
+  run: (requested: string[]) => Promise<void>,
+) => {
+  const original = globalThis.fetch;
+  const requested: string[] = [];
+  globalThis.fetch = (input, init) => {
+    const url = String(input);
+    if (url.startsWith("data:")) return original(input, init);
+    requested.push(url);
+    return Promise.resolve(Response.json(fakeSession(apiUrl)));
+  };
+  try {
+    await run(requested);
+  } finally {
+    globalThis.fetch = original;
+  }
+};
+
+const SECURE_URL = "https://mail.example.test/.well-known/jmap";
+
+for (const { mode, config } of modes) {
+  Deno.test(`${mode} mode refuses an http apiUrl from an https session`, async () => {
+    await withSessionApiUrl(
+      "http://mail.example.test/api",
+      async (requested) => {
+        await assertRejects(
+          () => connectJmap(config(SECURE_URL)),
+          Error,
+          "names an http apiUrl",
+        );
+        assertEquals(requested, [SECURE_URL]);
+      },
+    );
+  });
+}
+
+Deno.test("relative and https apiUrls are accepted from an https session", async () => {
+  for (
+    const apiUrl of [
+      "/api",
+      "//mail.example.test/api",
+      "https://mail.example.test/api",
+    ]
+  ) {
+    await withSessionApiUrl(apiUrl, async () => {
+      await connectJmap(bearer(SECURE_URL));
+    });
+  }
+});
+
+const badUrls: ReadonlyArray<[string, string, string]> = [
+  [
+    "a username and password",
+    "https://dummy-user:dummy-pass@mail.example.test/jmap",
+    "JMAP session URL must not contain a username or password",
+  ],
+  [
+    "a username",
+    "https://dummy-user@mail.example.test/jmap",
+    "JMAP session URL must not contain a username or password",
+  ],
+  [
+    "an unparsable value",
+    "https://dummy-user:dummy-pass@[bad",
+    "JMAP session URL is not a valid URL",
+  ],
+];
+
+for (const { mode, config } of modes) {
+  for (const [name, url, message] of badUrls) {
+    Deno.test(`${mode} mode rejects a session URL with ${name} before any request`, async () => {
+      await withSessionApiUrl("/api", async (requested) => {
+        const error = await assertRejects(
+          () => connectJmap(config(url)),
+          Error,
+        );
+        assertEquals(error.message, message);
+        assertEquals(requested, []);
+      });
+    });
+  }
+
+  Deno.test(`${mode} mode rejects an unparsable apiUrl without quoting it`, async () => {
+    await withSessionApiUrl("http://[dummy-bad", async (requested) => {
+      const error = await assertRejects(
+        () => connectJmap(config(SECURE_URL)),
+        Error,
+      );
+      assertEquals(error.message, "JMAP session names an invalid apiUrl");
+      assertEquals(requested, [SECURE_URL]);
+    });
+  });
+}
+
+// Compile-time checks: deno test type-checks this file.
+interface ExtendedConfig extends JmapConnectionConfig {
+  readonly label: string;
+}
+
+Deno.test("bearer config code keeps compiling and mixing does not", () => {
+  const config: JmapConnectionConfig = {
+    sessionUrl: SECURE_URL,
+    bearerToken: "dummy-token",
+    accountId: undefined,
+  };
+  const token: string = config.bearerToken;
+  const { accountId: _, ...rest }: Omit<JmapConnectionConfig, never> = config;
+  const extended: ExtendedConfig = { ...config, label: "dummy" };
+  const _typeOnly = () => {
+    connectJmap({ ...rest, bearerToken: token, accountId: undefined });
+    connectJmap(extended);
+    // @ts-expect-error A call holds one kind of credential.
+    connectJmap({ ...config, username: "dummy-user", password: "dummy-pass" });
+    // @ts-expect-error A call holds one kind of credential.
+    connectJmap({ ...config, password: "dummy-pass" });
+  };
+});
