@@ -66,7 +66,7 @@ jobs:
     permissions: {}
 
     steps:
-      - uses: wyattjoh/claude-code-marketplace@befbb49c253d28b9a2cf3ffb10773c79c1e89fd4 # v1.29.0
+      - uses: wyattjoh/claude-code-marketplace@f06c991a00e7288bf4207a40d9a558c9a5fc6ca8 # v1.30.0
         with:
           plugin-name: jmap-mcp
           version: ${{ needs.release-please.outputs.jmap_mcp_major }}.${{ needs.release-please.outputs.jmap_mcp_minor }}.${{ needs.release-please.outputs.jmap_mcp_patch }}
