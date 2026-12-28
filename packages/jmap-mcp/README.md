@@ -113,7 +113,7 @@ Add the following to your agent of choice:
         "run",
         "--allow-net=api.fastmail.com",
         "--allow-env=JMAP_SESSION_URL,JMAP_BEARER_TOKEN,JMAP_ACCOUNT_ID,JMAP_MCP_DEBUG,JMAP_ALLOWED_API_ORIGIN",
-        "jsr:@wyattjoh/jmap-mcp@0.7.0"
+        "jsr:@wyattjoh/jmap-mcp@0.7.1"
       ],
       "env": {
         "JMAP_SESSION_URL": "https://api.fastmail.com/jmap/session",
@@ -159,7 +159,7 @@ preferable to your account password because you can revoke it separately.
         "run",
         "--allow-net=mail.example.com",
         "--allow-env=JMAP_SESSION_URL,JMAP_BEARER_TOKEN,JMAP_USERNAME,JMAP_PASSWORD,JMAP_ACCOUNT_ID,JMAP_MCP_DEBUG,JMAP_ALLOWED_API_ORIGIN",
-        "jsr:@wyattjoh/jmap-mcp@0.7.0"
+        "jsr:@wyattjoh/jmap-mcp@0.7.1"
       ],
       "env": {
         "JMAP_SESSION_URL": "https://mail.example.com/.well-known/jmap",

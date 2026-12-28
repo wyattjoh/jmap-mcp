@@ -1,6 +1,6 @@
 {
   "name": "@wyattjoh/jmap-mcp",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "license": "MIT",
   "exports": "./src/mod.ts",
   "publish": {
