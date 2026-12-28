@@ -1,4 +1,9 @@
-import { assert, assertEquals, assertRejects } from "@std/assert";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "@std/assert";
 import {
   connectJmap,
   type ConnectJmapInput,
@@ -442,5 +447,75 @@ for (const { mode, credential, header } of modes) {
       error.message.startsWith("JMAP request failed: Failed to read: "),
       error.message,
     );
+  });
+}
+
+for (const { mode, credential, header } of modes) {
+  Deno.test(`${mode} mode: a network error names only the origin of a URL`, async () => {
+    const gone = startFakeServer({ authorization: header });
+    const goneOrigin = new URL(gone.sessionUrl).origin;
+    await gone[Symbol.asyncDispose]();
+    await using server = startFakeServer({
+      authorization: header,
+      session: () =>
+        fakeSession(`${goneOrigin}/dummy-path/api?key=dummy'query`),
+    });
+    const connection = await connectJmap({
+      ...config(server.sessionUrl, credential),
+      allowedApiOrigin: goneOrigin,
+    });
+
+    for (
+      const run of [
+        () =>
+          connectJmap(
+            config(`${gone.sessionUrl}?key=dummy-query`, credential),
+          ),
+        () => query(connection),
+      ] as const
+    ) {
+      const error = await assertRejects(run, Error) as Error;
+
+      assertStringIncludes(error.message, `(${goneOrigin}): `);
+      assertStringIncludes(error.message, "Connection refused");
+      const shown = Deno.inspect(error, { depth: 20 });
+      for (
+        const part of [
+          "dummy-query",
+          "dummy'query",
+          "dummy%27query",
+          "key=",
+          "dummy-path",
+          "well-known",
+        ]
+      ) {
+        assert(!shown.includes(part), shown);
+      }
+    }
+  });
+
+  Deno.test(`${mode} mode: an unusable blob URL is not quoted`, async () => {
+    for (
+      const uploadUrl of [
+        "http://[bad/dummy-path/{accountId}?key=dummy-query",
+        "/dummy-path/{accountId}?key=dummy-query",
+      ]
+    ) {
+      await using server = startFakeServer({
+        authorization: header,
+        session: (origin) => ({ ...fakeSession(`${origin}/api`), uploadUrl }),
+      });
+      const { client } = await connectJmap(
+        config(server.sessionUrl, credential),
+      );
+
+      const error = await assertRejects(
+        () => client.blob.upload("x", { accountId: "account-1" }),
+        Error,
+      ) as Error;
+
+      assertStringIncludes(error.message, "[url]");
+      assert(!Deno.inspect(error).includes("dummy-"), error.message);
+    }
   });
 }

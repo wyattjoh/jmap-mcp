@@ -114,7 +114,8 @@ const createSanitizer = (auth: Auth) => {
     }
     if (isNetworkError(error)) {
       if (error.cause instanceof SyntaxError) return invalidJson();
-      return new Error(`JMAP request failed: ${redact(failureText(error))}`);
+      const reason = redact(stripUrls(failureText(error)));
+      return new Error(`JMAP request failed: ${reason}`);
     }
     // A method error is the server's error object, as callers have always had.
     if (isJmapError(error)) return redactValue(error.cause, redact);
@@ -130,9 +131,9 @@ const createSanitizer = (auth: Auth) => {
         : new Error("JMAP method call failed");
     }
     if (error instanceof SyntaxError) return invalidJson();
-    return new Error(redact(
+    return new Error(redact(stripUrls(
       error instanceof Error ? error.message : "JMAP request failed",
-    ));
+    )));
   };
 
   const sessionError = (error: unknown): unknown => {
@@ -156,6 +157,26 @@ const failureText = (error: Error): string => {
   );
   return [...new Set(reasons)].join(": ");
 };
+
+// A URL's path and query can hold a secret, so only its origin is kept. The
+// host stays, which connection and --allow-net errors need.
+const originOf = (url: string): string => {
+  const parsed = URL.parse(url);
+  return parsed === null || parsed.origin === "null" ? "[url]" : parsed.origin;
+};
+
+const stripUrls = (text: string): string =>
+  text
+    // Quoted whole, as it can be relative or too broken to find by its scheme.
+    .replace(/Invalid URL: '.*'/g, "Invalid URL: '[url]'")
+    // A serialized URL has no spaces, but can end in the text's punctuation.
+    .replace(
+      /\b[a-z][a-z0-9+.-]*:\/\/\S+/gi,
+      (match) => {
+        const [, url, rest] = /^(.*?)([)\]"'.,:;]*)$/.exec(match)!;
+        return originOf(url!) + rest;
+      },
+    );
 
 const invalidJson = (): Error =>
   new Error("JMAP server sent an invalid JSON response");

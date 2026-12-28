@@ -67,8 +67,8 @@ rejects with an `Error`. For a non-2xx response its message names the HTTP
 status. A problem-details body also adds its redacted `detail`, or `type` when
 there is none, to the message, with `type`, `status` and `detail` properties. No
 other response body is included. A session request answered with 401 or 403 says
-that the server refused it, and a network failure keeps the runtime's reason,
-such as a missing `--allow-net` permission.
+that the server refused it. A network failure keeps the runtime's reason, such
+as a missing `--allow-net` permission, with any URL in it cut to its origin.
 
 ## Direct calls
 
