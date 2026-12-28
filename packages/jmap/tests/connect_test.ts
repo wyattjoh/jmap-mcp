@@ -191,7 +191,6 @@ for (const [name, credentials, message] of rejected) {
 }
 
 // Answers in place of fetch for an https session, recording each request.
-// `fetch` sets a response's url to the one it ended on, after any redirect.
 const withResponses = async (
   respond: (request: Request) => Response,
   run: (sent: Request[]) => Promise<void>,
@@ -495,27 +494,71 @@ for (const { mode, config, header } of modes) {
   });
 }
 
-const endedOn = (url: string, response: Response): Response =>
-  Object.defineProperty(response, "url", { value: url });
-
 const session = () =>
   Response.json(
     fakeSession("https://mail.example.test/api", "https://mail.example.test"),
   );
 
-const redirect = (status: number) =>
-  new Response(null, {
+const redirect = (status: number, location?: string, body?: BodyInit) =>
+  new Response(body ?? null, {
     status,
-    headers: { location: "http://mail.example.test/dummy-path" },
+    headers: location === undefined ? {} : { location },
   });
 
 const REDIRECTED = "server redirected the request";
+const DOWNLOAD_URL =
+  "https://mail.example.test/download/account-1/b/n?type=text%2Fplain";
 
-for (const { mode, config } of modes) {
+type CheckGet = (
+  get: () => Promise<unknown>,
+  sent: Request[],
+) => Promise<void>;
+
+// Runs a redirected session request, and then a redirected download, from an
+// https session. `respond` answers every request but the plain session one.
+const redirectedGets = (
+  respond: (request: Request) => Response,
+  connect: (sessionUrl: string) => ConnectJmapInput,
+) => [
+  {
+    start: SECURE_URL,
+    run: async (
+      check: CheckGet,
+    ) => {
+      await withResponses(
+        respond,
+        (sent) => check(() => connectJmap(connect(SECURE_URL)), sent),
+      );
+    },
+  },
+  {
+    start: DOWNLOAD_URL,
+    run: async (
+      check: CheckGet,
+    ) => {
+      await withResponses(
+        (request) => request.url === SECURE_URL ? session() : respond(request),
+        async (sent) => {
+          const connection = await connectJmap(connect(SECURE_URL));
+          sent.length = 0;
+          await check(useBlobs(connection)[1]!, sent);
+        },
+      );
+    },
+  },
+];
+
+const authorizations = (sent: Request[]) =>
+  sent.map((r) => [r.url, r.headers.get("authorization")]);
+
+for (const { mode, config, header } of modes) {
   for (const status of [301, 302, 303, 307, 308]) {
     Deno.test(`${mode} mode does not follow a ${status} on an API call or upload`, async () => {
       await withResponses(
-        (request) => request.method === "GET" ? session() : redirect(status),
+        (request) =>
+          request.method === "GET"
+            ? session()
+            : redirect(status, "https://mail.example.test/dummy-path"),
         async (sent) => {
           const connection = await connectJmap(config(SECURE_URL));
 
@@ -534,69 +577,392 @@ for (const { mode, config } of modes) {
           }
 
           assertEquals(sent.map((r) => [r.method, r.redirect]), [
-            ["GET", "follow"],
+            ["GET", "manual"],
             ["POST", "manual"],
             ["POST", "manual"],
           ]);
         },
       );
     });
+
+    Deno.test(`${mode} mode follows a ${status} on a session request or download`, async () => {
+      const respond = (request: Request) =>
+        request.url.endsWith("/moved") ? session() : redirect(status, "/moved");
+      for (const { start, run } of redirectedGets(respond, config)) {
+        await run(async (get, sent) => {
+          await get();
+          assertEquals(authorizations(sent), [
+            [start, header],
+            ["https://mail.example.test/moved", header],
+          ]);
+        });
+      }
+    });
   }
 
-  Deno.test(`${mode} mode refuses a session or blob redirected to http`, async () => {
-    const insecure = "http://mail.example.test/dummy-path";
+  Deno.test(`${mode} mode never requests an unsafe redirect step`, async () => {
+    for (
+      const [location, message] of [
+        [
+          "http://mail.example.test/dummy-path",
+          "JMAP server redirected to an http URL; refusing to follow it from an https session",
+        ],
+        [
+          "https://dummy-user:dummy-pass@mail.example.test/dummy-path",
+          "JMAP server redirected to a URL with a username or password",
+        ],
+        [
+          "//dummy-user@mail.example.test/dummy-path",
+          "JMAP server redirected to a URL with a username or password",
+        ],
+        [
+          "https://:dummy-pass@mail.example.test/dummy-path",
+          "JMAP server redirected to a URL with a username or password",
+        ],
+        ["http://[dummy-path", "JMAP server redirected to an invalid URL"],
+        [
+          "ftp://mail.example.test/",
+          "JMAP server redirected to an invalid URL",
+        ],
+        ["data:,dummy-path", "JMAP server redirected to an invalid URL"],
+      ] as const
+    ) {
+      // The unsafe step is the second, and would itself lead back to https.
+      const respond = (request: Request) => {
+        if (request.url.endsWith("/end")) return session();
+        return request.url.endsWith("/second")
+          ? redirect(302, location)
+          : redirect(
+            302,
+            request.url.includes("dummy")
+              ? "https://mail.example.test/end"
+              : "/second",
+          );
+      };
+      for (const { start, run } of redirectedGets(respond, config)) {
+        await run(async (get, sent) => {
+          const error = await assertRejects(get, Error) as Error;
+          assertEquals(error.message, message);
+          assertEquals(error.cause, undefined);
+          assertEquals(sent.map((r) => r.url), [
+            start,
+            "https://mail.example.test/second",
+          ]);
+        });
+      }
+    }
+  });
 
-    await withResponses(
-      () => endedOn(insecure, session()),
-      async () => {
-        await assertRejects(
-          () => connectJmap(config(SECURE_URL)),
-          Error,
-          "redirected to an http URL",
-        );
-      },
+  Deno.test(`${mode} mode drops the credential for the rest of a chain that leaves the origin`, async () => {
+    const respond = (request: Request) => {
+      if (request.url === "https://other.example.test/back") {
+        return redirect(302, "https://mail.example.test/end");
+      }
+      return request.url.endsWith("/end")
+        ? session()
+        : redirect(302, "https://other.example.test/back");
+    };
+    for (const { start, run } of redirectedGets(respond, config)) {
+      await run(async (get, sent) => {
+        await get();
+        assertEquals(authorizations(sent), [
+          [start, header],
+          ["https://other.example.test/back", null],
+          ["https://mail.example.test/end", null],
+        ]);
+      });
+    }
+  });
+
+  Deno.test(`${mode} mode sends servers no credential after a redirect to another origin`, async () => {
+    await using home = startFakeServer({
+      authorization: header,
+      session: () => redirect(302, `${otherOrigin}/back`),
+      unauthorized: () => Response.json(fakeSession("/api")),
+    });
+    await using other = startFakeServer({
+      authorization: header,
+      unauthorized: () => redirect(302, home.sessionUrl),
+    });
+    const otherOrigin = new URL(other.sessionUrl).origin;
+
+    const connection = await connectJmap(config(home.sessionUrl));
+
+    assertEquals(connection.accountId, "account-1");
+    assertEquals(home.requests.map((r) => r.authorization), [header, null]);
+    assertEquals(other.requests, [
+      { method: "GET", path: "/back", authorization: null },
+    ]);
+  });
+
+  Deno.test(`${mode} mode never requests a redirect with a login from an http session`, async () => {
+    let step = 0;
+    await using server = startFakeServer({
+      authorization: header,
+      session: (origin) =>
+        // On the second step, so that `fetch` must not follow the first by itself.
+        redirect(
+          302,
+          step++ === 0
+            ? "/second"
+            : `${origin.replace("//", "//evil:login@")}/end`,
+        ),
+    });
+
+    await assertRejects(
+      () => connectJmap(config(server.sessionUrl)),
+      Error,
+      "redirected to a URL with a username or password",
     );
-    await withResponses(
-      (request) =>
-        request.url === SECURE_URL
-          ? session()
-          : endedOn(insecure, new Response("dummy-blob")),
-      async () => {
-        const connection = await connectJmap(config(SECURE_URL));
 
-        await assertRejects(
-          useBlobs(connection)[1]!,
-          Error,
-          "redirected to an http URL",
-        );
-      },
+    assertEquals(
+      server.requests.map((r) => [r.path, r.authorization]),
+      [["/.well-known/jmap", header], ["/second", header]],
     );
   });
 
-  Deno.test(`${mode} mode accepts a session redirected to https`, async () => {
-    await withResponses(
-      () => endedOn("https://mail.example.test/jmap/session", session()),
-      async () => {
-        const connection = await connectJmap(config(SECURE_URL));
+  Deno.test(`${mode} mode sends servers no credential after a download is redirected to another origin`, async () => {
+    await using home = startFakeServer({
+      authorization: header,
+      download: () => redirect(302, `${otherOrigin}/back`),
+      unauthorized: () => new Response("dummy-blob"),
+    });
+    await using other = startFakeServer({
+      authorization: header,
+      unauthorized: () =>
+        redirect(302, `${new URL(home.sessionUrl).origin}/end`),
+    });
+    const otherOrigin = new URL(other.sessionUrl).origin;
+    const { client } = await connectJmap(config(home.sessionUrl));
 
-        assertEquals(connection.accountId, "account-1");
-      },
-    );
+    const response = await client.blob.download({
+      accountId: "account-1",
+      blobId: "b",
+      name: "n",
+      type: "text/plain",
+    });
+
+    assertEquals(await response.text(), "dummy-blob");
+    assertEquals(home.requests.slice(1), [
+      { method: "GET", path: "/download/account-1/b/n", authorization: header },
+      { method: "GET", path: "/end", authorization: null },
+    ]);
+    assertEquals(other.requests, [
+      { method: "GET", path: "/back", authorization: null },
+    ]);
   });
 }
 
-Deno.test("an http session keeps following redirects", async () => {
+Deno.test("a relative apiUrl is resolved against the configured session URL after a redirect", async () => {
   await withResponses(
-    (request) => request.method === "GET" ? session() : redirect(307),
+    (request) => {
+      if (request.method === "POST") {
+        return Response.json({
+          methodResponses: [["Mailbox/get", { list: [] }, "0"]],
+          sessionState: "state",
+        });
+      }
+      return request.url === SECURE_URL
+        ? redirect(302, "https://other.example.test/jmap/session")
+        : Response.json(fakeSession("/api"));
+    },
     async (sent) => {
-      const connection = await connectJmap({
-        ...bearer("http://mail.example.test/.well-known/jmap"),
-        allowedApiOrigin: "https://mail.example.test",
+      const { client, accountId } = await connectJmap(bearer(SECURE_URL));
+      await client.api.Mailbox.get({ accountId, ids: null }).catch(() => {});
+
+      assertEquals(authorizations(sent.slice(2)), [
+        ["https://mail.example.test/api", BEARER],
+      ]);
+    },
+  );
+});
+
+Deno.test("a relative Location is resolved against the step that sent it", async () => {
+  const respond = (request: Request) => {
+    const { pathname, origin } = new URL(request.url);
+    if (origin === "https://mail.example.test") {
+      return redirect(302, "https://other.example.test/a/b");
+    }
+    return pathname === "/a/b" ? redirect(302, "c?d") : session();
+  };
+  for (const { run } of redirectedGets(respond, bearer)) {
+    await run(async (get, sent) => {
+      await get();
+      assertEquals(sent.at(-1)!.url, "https://other.example.test/a/c?d");
+    });
+  }
+});
+
+Deno.test("a redirect without a Location is an HTTP error", async () => {
+  for (const { run } of redirectedGets(() => redirect(302), bearer)) {
+    await run(async (get, sent) => {
+      await assertRejects(get, Error, "failed with HTTP status 302");
+      assertEquals(sent.length, 1);
+    });
+  }
+});
+
+Deno.test("20 redirects are followed and no more", async () => {
+  for (const steps of [20, 21]) {
+    const respond = (request: Request) => {
+      const step = Number(new URL(request.url).searchParams.get("step"));
+      return step === steps
+        ? session()
+        : redirect(302, `/hop?step=${step + 1}`);
+    };
+    for (const { run } of redirectedGets(respond, bearer)) {
+      await run(async (get, sent) => {
+        if (steps === 20) await get();
+        else await assertRejects(get, Error, "redirected more than 20 times");
+        // Each step is checked only if `fetch` never follows one by itself.
+        assertEquals(sent.map((r) => r.redirect), Array(21).fill("manual"));
       });
+    }
+  }
+});
 
-      await assertRejects(useBlobs(connection)[0]!, Error, "HTTP status 307");
+Deno.test("the body of every redirect response is closed", async () => {
+  for (const last of ["/end", "http://mail.example.test/"]) {
+    let open = 0;
+    const respond = (request: Request) => {
+      if (request.url.endsWith("/end")) return session();
+      open++;
+      const body = new ReadableStream({ cancel: () => void open-- });
+      return redirect(
+        302,
+        request.url.endsWith("/second") ? last : "/second",
+        body,
+      );
+    };
+    for (const { run } of redirectedGets(respond, bearer)) {
+      await run(async (get) => {
+        await get().catch(() => {});
+        assertEquals(open, 0);
+      });
+    }
+  }
+});
 
-      assertEquals(sent.map((r) => r.redirect), ["follow", "follow"]);
+Deno.test("the body of a refused upload redirect is closed", async () => {
+  let open = 1;
+  await withResponses(
+    (request) =>
+      request.method === "GET" ? session() : redirect(
+        307,
+        "/moved",
+        new ReadableStream({ cancel: () => void open-- }),
+      ),
+    async () => {
+      const connection = await connectJmap(bearer(SECURE_URL));
+      await assertRejects(useBlobs(connection)[0]!, Error, REDIRECTED);
+      assertEquals(open, 0);
+    },
+  );
+});
+
+Deno.test("a redirected request keeps the library's abort signal", async () => {
+  // The library's own controller is not reachable, so record those it makes.
+  const original = globalThis.AbortController;
+  const controllers: AbortController[] = [];
+  globalThis.AbortController = class extends original {
+    constructor() {
+      super();
+      controllers.push(this);
+    }
+  };
+  try {
+    await withResponses(
+      (request) =>
+        request.url === SECURE_URL ? redirect(302, "/moved") : session(),
+      async (sent) => {
+        await connectJmap(bearer(SECURE_URL));
+        assertEquals(sent.map((r) => r.signal.aborted), [false, false]);
+        for (const controller of controllers) controller.abort();
+        assertEquals(sent.map((r) => r.signal.aborted), [true, true]);
+      },
+    );
+  } finally {
+    globalThis.AbortController = original;
+  }
+});
+
+Deno.test("a failure after a redirect names only an origin and its reason", async () => {
+  const respond = (request: Request) => {
+    if (!request.url.endsWith("/dummy-path")) {
+      return redirect(302, "/dummy-path");
+    }
+    throw new TypeError("fetch failed", {
+      cause: new Error(`no route to ${request.url}: dummy-token`),
+    });
+  };
+  for (const { run } of redirectedGets(respond, bearer)) {
+    await run(async (get) => {
+      const error = await assertRejects(get, Error) as Error;
+      assertEquals(
+        error.message,
+        "JMAP request failed: fetch failed: no route to https://mail.example.test: [redacted]",
+      );
+      assertEquals(error.cause, undefined);
+    });
+  }
+});
+
+Deno.test("an http session follows a redirected upload as fetch does", async () => {
+  const HTTP = "http://mail.example.test";
+  for (
+    const [status, location, method, body, authorization] of [
+      [301, "/moved", "GET", "", BEARER],
+      [302, "/moved", "GET", "", BEARER],
+      [303, "/moved", "GET", "", BEARER],
+      [307, "/moved", "POST", "x", BEARER],
+      [308, "/moved", "POST", "x", BEARER],
+      [307, "http://other.example.test/moved", "POST", "x", null],
+    ] as const
+  ) {
+    await withResponses(
+      (request) => {
+        if (request.url.endsWith("/moved")) {
+          return Response.json({ blobId: "b" });
+        }
+        return request.method === "GET"
+          ? Response.json(fakeSession("/api", HTTP))
+          : redirect(status, location);
+      },
+      async (sent) => {
+        const connection = await connectJmap(
+          bearer(`${HTTP}/.well-known/jmap`),
+        );
+
+        await useBlobs(connection)[0]!();
+
+        const moved = sent[2]!;
+        assertEquals([
+          moved.url,
+          moved.method,
+          await moved.text(),
+          moved.headers.get("authorization"),
+          moved.headers.has("content-type"),
+        ], [
+          new URL(location, HTTP).href,
+          method,
+          body,
+          authorization,
+          method === "POST",
+        ], `${status} ${location}`);
+      },
+    );
+  }
+});
+
+Deno.test("an http session may be redirected to http", async () => {
+  await withResponses(
+    (request) =>
+      request.url.endsWith("/end")
+        ? Response.json(fakeSession("/api"))
+        : redirect(302, "http://mail.example.test/end"),
+    async (sent) => {
+      await connectJmap(bearer("http://mail.example.test/.well-known/jmap"));
+      assertEquals(sent.length, 2);
     },
   );
 });

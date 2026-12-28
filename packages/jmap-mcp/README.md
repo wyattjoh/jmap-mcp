@@ -194,9 +194,11 @@ characters (whitespace around the bearer token is ignored). Neither the session
 URL nor the API URL the session names may contain a username or password. A
 session loaded over `https` that names an `http` API URL is refused, and the
 credential is never sent from an `https` session to an `http` URL. From an
-`https` session, a redirected API call or upload fails, and a redirect that ends
-on `http` is refused. Upload and download URLs on another `https` origin receive
-the credential.
+`https` session, a redirected API call or upload fails, and so does any redirect
+to `http`, before that URL is requested. A redirect to a URL with a username or
+password is always refused, and one to another origin does not receive the
+credential. Upload and download URLs on another `https` origin receive the
+credential.
 
 An API URL on another origin (scheme, host and port) than the session URL is
 refused. If your server's API is on another origin, set

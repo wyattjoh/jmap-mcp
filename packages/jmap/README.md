@@ -111,9 +111,12 @@ origin than the session URL. **The client sends your credential to them there.**
 From an `https` session URL, the client makes no request to an `http` URL. An
 `http` upload or download URL in the session therefore fails when it is used,
 not when connecting. A redirected API call or upload fails without being
-followed. The session request and downloads follow redirects, and a response
-that ends on an `http` URL is refused. An intermediate `http` step in such a
-chain of redirects is not detected.
+followed. The session request and downloads follow up to 20 redirects, and one
+that leads to an `http` URL fails before that URL is requested.
+
+From any session URL, a redirect to a URL that holds a username or password
+fails in the same way. A redirect to another origin does not receive the
+credential, and nor does any later step.
 
 ## Development
 

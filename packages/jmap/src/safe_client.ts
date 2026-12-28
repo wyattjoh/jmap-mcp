@@ -4,6 +4,7 @@ import {
   isMethodCallError,
   isNetworkError,
   JsonMetaClient,
+  NetworkError,
 } from "json-meta-client";
 
 type LibraryClient = JsonMetaClient<["mail", "submission"]>;
@@ -37,12 +38,13 @@ export type JmapApi = LibraryClient["api"];
  *
  * From an https session URL, it makes no request to an http URL, including the
  * session's upload and download URLs. A redirected API call or upload fails
- * without being followed. The session request and downloads follow redirects,
- * and a response that ends on an http URL is refused.
+ * without being followed. The session request and downloads follow up to 20
+ * redirects, and one that leads to an http URL fails before that URL is
+ * requested.
  *
- * It makes no request to a URL that holds a username or password. A redirect's
- * `Location` is not checked for one: a followed redirect whose `Location` holds
- * a login can send that login as a second `Authorization` header.
+ * It makes no request to a URL that holds a username or password, including one
+ * that a redirect leads to. A redirect to another origin does not receive the
+ * credential, and nor does any later step.
  */
 export interface JmapClient {
   /** Batched method calls. */
@@ -386,14 +388,73 @@ const guardApi = (
   ) as JmapApi;
 };
 
+// The statuses and the limit of `fetch`.
+const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
+const MAX_REDIRECTS = 20;
+
+// The headers `fetch` drops when a redirect leaves the origin.
+const CREDENTIAL_HEADERS = ["authorization", "proxy-authorization", "cookie"];
+
+// A body that fails to close does not matter, as nothing reads it.
+const closeBody = async (response: Response): Promise<void> => {
+  await response.body?.cancel().catch(() => {});
+};
+
+// The checks a redirect must pass before its target is requested. The messages
+// leave out the target, which the server chose.
+const redirectTarget = (
+  location: string,
+  base: string,
+  secure: boolean,
+): URL => {
+  const url = URL.parse(location, base);
+  if (url === null || !["http:", "https:"].includes(url.protocol)) {
+    throw new Error("JMAP server redirected to an invalid URL");
+  }
+  if (hasLogin(url)) {
+    throw new Error(
+      "JMAP server redirected to a URL with a username or password",
+    );
+  }
+  if (secure && url.protocol === "http:") {
+    throw new Error(
+      "JMAP server redirected to an http URL; refusing to follow it from an https session",
+    );
+  }
+  return url;
+};
+
+// The request `fetch` would send next, except that `fetch` does not send the
+// body of a streamed upload again. It is built from the previous one, so a
+// credential dropped at one step stays dropped for the rest of the chain.
+const redirectedRequest = async (
+  request: Request,
+  status: number,
+  url: URL,
+): Promise<Request> => {
+  const headers = new Headers(request.headers);
+  if (url.origin !== new URL(request.url).origin) {
+    for (const name of CREDENTIAL_HEADERS) headers.delete(name);
+  }
+  const init = { headers, redirect: "manual", signal: request.signal } as const;
+  if (request.method === "GET" || (status !== 307 && status !== 308)) {
+    headers.delete("content-type");
+    return new Request(url, init);
+  }
+  // Read whole, as a stream would be sent without its length.
+  const body = await request.arrayBuffer();
+  return new Request(url, { ...init, method: request.method, body });
+};
+
 // No request is made to a URL that holds a login.
 // From an https session URL, the credential and request bodies never go over
 // plain http, and no response is accepted from it. `beforeFetch` sees
 // every URL the session names, after any template is expanded, and the library
-// sends nothing when it throws. `fetch` follows redirects after that, so a
-// request with a body is not redirected at all, as a 307 would send it again,
-// and a GET, which session discovery may redirect, must not end on http.
-const tlsHooks = (sessionUrl: string) => {
+// sends nothing when it throws. It also stops `fetch` from following redirects,
+// so that `afterFetch` can check each step before requesting it. From an https
+// session, a request with a body is not redirected at all, as a 307 would send
+// it again.
+const requestHooks = (sessionUrl: string) => {
   const secure = new URL(sessionUrl).protocol === "https:";
 
   const beforeFetch = ({ httpRequest }: { httpRequest: Request }): Request => {
@@ -403,15 +464,12 @@ const tlsHooks = (sessionUrl: string) => {
         "refusing to send a request to a URL with a username or password",
       );
     }
-    if (!secure) return httpRequest;
-    if (url.protocol === "http:") {
+    if (secure && url.protocol === "http:") {
       throw new Error(
         "refusing to send credentials to an http URL from an https session, without TLS",
       );
     }
-    return httpRequest.method === "GET"
-      ? httpRequest
-      : new Request(httpRequest, { redirect: "manual" });
+    return new Request(httpRequest, { redirect: "manual" });
   };
 
   const afterFetch = async (
@@ -420,24 +478,41 @@ const tlsHooks = (sessionUrl: string) => {
       httpResponse: Response;
     },
   ): Promise<Response> => {
-    if (!secure) return httpResponse;
-    const refuse = async (message: string): Promise<never> => {
-      await httpResponse.body?.cancel();
-      throw new Error(message);
-    };
-    const { status, url } = httpResponse;
-    if (httpRequest.method !== "GET" && status >= 300 && status < 400) {
-      return await refuse(
-        "JMAP server redirected the request; a request with a body is not redirected from an https session",
-      );
+    let request = httpRequest;
+    let response = httpResponse;
+    for (let followed = 0;; followed++) {
+      const { status } = response;
+      if (
+        secure && request.method !== "GET" && status >= 300 && status < 400
+      ) {
+        await closeBody(response);
+        throw new Error(
+          "JMAP server redirected the request; a request with a body is not redirected from an https session",
+        );
+      }
+      const location = response.headers.get("location");
+      if (!REDIRECT_STATUSES.includes(status) || location === null) {
+        return response;
+      }
+      await closeBody(response);
+      if (followed === MAX_REDIRECTS) {
+        throw new Error(
+          `JMAP server redirected more than ${MAX_REDIRECTS} times`,
+        );
+      }
+      const url = redirectTarget(location, request.url, secure);
+      request = await redirectedRequest(request, status, url);
+      try {
+        // A copy, as the body may have to be sent again.
+        response = await fetch(request.clone());
+      } catch (error) {
+        // As the library does for the first request, so it is sanitized alike.
+        throw new NetworkError(
+          error instanceof Error ? error.message : "Error when fetching",
+          { cause: error, request },
+        );
+      }
     }
-    // Empty for a response that no fetch produced.
-    if (url !== "" && new URL(url).protocol === "http:") {
-      return await refuse(
-        "JMAP server redirected to an http URL; refusing the response to an https session",
-      );
-    }
-    return httpResponse;
   };
 
   return { beforeFetch, afterFetch };
@@ -458,7 +533,7 @@ export const createSafeClient = async (sessionUrl: string, auth: Auth) => {
 
   let library: LibraryClient;
   try {
-    const tls = tlsHooks(sessionUrl);
+    const requests = requestHooks(sessionUrl);
     library = new JsonMetaClient({
       sessionUrl,
       auth,
@@ -466,9 +541,9 @@ export const createSafeClient = async (sessionUrl: string, auth: Auth) => {
       // The default prints to the console.
       onWarning: () => {},
       hooks: {
-        beforeFetch: [tls.beforeFetch],
-        // The session is read only from a response that was not refused.
-        afterFetch: [tls.afterFetch, sessionHook(sessionUrl)],
+        beforeFetch: [requests.beforeFetch],
+        // The session is read only from the response that ends any redirects.
+        afterFetch: [requests.afterFetch, sessionHook(sessionUrl)],
         afterJmapResponse: [redactRejected],
       },
     });

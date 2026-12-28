@@ -144,9 +144,9 @@ tests for schemas, registration, or serialization.
 - A connection holds one kind of credential and sends it only in its own scheme.
 - The API URL must be on the session URL's origin unless `allowedApiOrigin`
   names it. From an https session, the credential and request bodies never go
-  over http, a request other than GET is never redirected, and a response ending
-  on http is refused. Upload and download URLs on another https origin do
-  receive the credential.
+  over http, a request other than GET is never redirected, and a redirect to
+  http is refused before it is requested. Upload and download URLs on another
+  https origin do receive the credential.
 - Network and client errors hold only the origin of any URL.
 - No error that leaves `@wyattjoh/jmap` may hold a request, a response or the
   credential. Library errors hold the request, so never rethrow one or keep it
@@ -154,8 +154,11 @@ tests for schemas, registration, or serialization.
 - Do not expose credentials in MCP responses. Of a server's response body,
   errors hold only the type, detail and limit of problem details and JMAP
   method-error objects, both of which reach tool output, redacted.
-- No request is made to a URL holding a username or password (a redirect's
-  `Location` is not checked). Server-supplied IDs stay out of our messages.
+- Redirects are followed by hand in `src/safe_client.ts`, at most 20, so that
+  each step is checked first. A step on another origin drops the credential for
+  the rest of the chain, as `fetch` does.
+- No request is made to a URL holding a username or password, including a
+  redirect's `Location`. Server-supplied IDs stay out of our messages.
 - Redaction (`src/safe_client.ts`) also covers the rejected entries of `set`
   responses. It finds exact copies and encoded or re-cased forms, not truncated
   or otherwise transformed ones; do not promise more. Mail content is not
