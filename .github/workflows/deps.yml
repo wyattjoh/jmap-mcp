@@ -5,6 +5,8 @@ on:
     - cron: "0 9 * * 1" # Weekly on Monday at 9am UTC
   workflow_dispatch: {}
 
+permissions: {}
+
 jobs:
   update:
     runs-on: ubuntu-latest
