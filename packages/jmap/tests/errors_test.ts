@@ -499,6 +499,7 @@ for (const { mode, credential, header } of modes) {
       const uploadUrl of [
         "http://[bad/dummy-path/{accountId}?key=dummy-query",
         "/dummy-path/{accountId}?key=dummy-query",
+        "https://[bad\n/dummy-path/{accountId}?key=dummy-query",
       ]
     ) {
       await using server = startFakeServer({

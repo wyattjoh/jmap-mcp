@@ -172,7 +172,7 @@ const originOf = (url: string): string => {
 const stripUrls = (text: string): string =>
   text
     // Quoted whole, as it can be relative or too broken to find by its scheme.
-    .replace(/Invalid URL: '.*'/g, "Invalid URL: '[url]'")
+    .replace(/Invalid URL: '.*'/gs, "Invalid URL: '[url]'")
     // A serialized URL has no spaces, but can end in the text's punctuation.
     .replace(
       /\b[a-z][a-z0-9+.-]*:\/\/\S+/gi,
@@ -269,7 +269,8 @@ const guardApi = (
   ) as JmapApi;
 };
 
-// From an https session URL, nothing goes over plain http. `beforeFetch` sees
+// From an https session URL, the credential and request bodies never go over
+// plain http, and no response is accepted from it. `beforeFetch` sees
 // every URL the session names, after any template is expanded, and the library
 // sends nothing when it throws. `fetch` follows redirects after that, so a
 // request with a body is not redirected at all, as a 307 would send it again,

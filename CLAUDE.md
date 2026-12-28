@@ -143,10 +143,11 @@ serialization.
   messages name variables, never their values.
 - A connection holds one kind of credential and sends it only in its own scheme.
 - The API URL must be on the session URL's origin unless `allowedApiOrigin`
-  names it, and no request is made to an http URL from an https session. From
-  https, a request other than GET is never redirected. Upload and download URLs
-  on another https origin do receive the credential.
-- Error messages hold only the origin of any URL.
+  names it. From an https session, the credential and request bodies never go
+  over http, a request other than GET is never redirected, and a response ending
+  on http is refused. Upload and download URLs on another https origin do
+  receive the credential.
+- Network and client errors hold only the origin of any URL.
 - No error that leaves `@wyattjoh/jmap` may hold a request, a response or the
   credential. Library errors hold the request, so never rethrow one or keep it
   as a `cause`.
