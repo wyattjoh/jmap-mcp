@@ -165,7 +165,10 @@ const respond = (calls: MethodCall[]) =>
     methodResponses: calls.map(([method, args, id]) => [
       method,
       {
-        list: [],
+        list: {
+          "Identity/get": [{ id: "i1", name: "Me", email: "me@example.test" }],
+          "Mailbox/get": [{ id: "drafts", role: "drafts" }],
+        }[method] ?? [],
         notFound: [],
         created: Object.fromEntries(
           Object.keys((args.create ?? {}) as object).map((
@@ -208,5 +211,5 @@ Deno.test("concurrent operations send separate requests", async () => {
 
   assertEquals(results[0].sent, true);
   assertEquals(results[1].sent, true);
-  assertEquals(batches.map((calls) => calls.length), [1, 1, 1, 1, 1]);
+  assertEquals(batches.map((calls) => calls.length), Array(9).fill(1));
 });

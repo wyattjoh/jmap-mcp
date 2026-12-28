@@ -34,6 +34,15 @@ const createConnection = (
           notUpdated: null,
         })),
     },
+    Identity: {
+      get: () =>
+        Promise.resolve({
+          list: [{ id: "identity-1", name: "Me", email: "me@example.test" }],
+        }),
+    },
+    Mailbox: {
+      get: () => Promise.resolve({ list: [{ id: "drafts", role: "drafts" }] }),
+    },
     EmailSubmission: {
       set: overrides.submissionSet ?? (() =>
         Promise.resolve({
@@ -209,7 +218,8 @@ Deno.test("replyToEmail uses reply headers and reply-all recipients", async () =
           from: [{ email: "sender@example.test" }],
           to: [{ email: "me@example.test" }],
           cc: [{ email: "other@example.test" }],
-          references: ["earlier-id"],
+          messageId: ["original@example.test"],
+          references: ["earlier@example.test"],
         }],
         notFound: [],
         state: "email-state",
@@ -236,6 +246,8 @@ Deno.test("replyToEmail uses reply headers and reply-all recipients", async () =
     accountId: "account-1",
     create: {
       reply1: {
+        mailboxIds: { drafts: true },
+        from: [{ name: "Me", email: "me@example.test" }],
         subject: "Re: Question",
         to: [{ email: "sender@example.test" }],
         cc: [
@@ -244,8 +256,9 @@ Deno.test("replyToEmail uses reply headers and reply-all recipients", async () =
         ],
         keywords: { "$draft": true },
         attachments: [],
-        inReplyTo: ["original-id"],
-        references: ["earlier-id", "original-id"],
+        inReplyTo: ["original@example.test"],
+        references: ["earlier@example.test", "original@example.test"],
+        textBody: [{ partId: "text", type: "text/plain" }],
         bodyValues: {
           text: {
             value: "Reply",

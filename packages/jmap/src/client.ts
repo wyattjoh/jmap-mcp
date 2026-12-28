@@ -7,7 +7,6 @@ import type {
   SetError,
   Thread,
   WritableEmail,
-  WritableEmailSubmission,
 } from "json-meta-client/rfc-types";
 
 import {
@@ -755,38 +754,109 @@ export async function deleteEmails(
   };
 }
 
-const createBodyValues = (
+const createBodyValue = (value: string) => ({
+  value,
+  isTruncated: false as const,
+  isEncodingProblem: false as const,
+});
+
+// Each body names its own value by part ID, as RFC 8621 section 4.6 requires.
+const createBody = (
   textBody: string | undefined,
   htmlBody: string | undefined,
-) => ({
+): Pick<WritableEmail, "textBody" | "htmlBody" | "bodyValues"> => ({
   ...(textBody && {
-    text: {
-      value: textBody,
-      isTruncated: false as const,
-      isEncodingProblem: false as const,
-    },
+    textBody: [{ partId: "text", type: "text/plain" }],
   }),
   ...(htmlBody && {
-    html: {
-      value: htmlBody,
-      isTruncated: false as const,
-      isEncodingProblem: false as const,
-    },
+    htmlBody: [{ partId: "html", type: "text/html" }],
+  }),
+  bodyValues: {
+    ...(textBody && { text: createBodyValue(textBody) }),
+    ...(htmlBody && { html: createBodyValue(htmlBody) }),
+  },
+});
+
+// Without a requested identity, the first one the server returns is used.
+const getIdentity = async (
+  connection: JmapConnection,
+  identityId: string | undefined,
+) => {
+  const result = await request(
+    connection,
+    (api) => api.Identity.get({ accountId: connection.accountId, ids: null }),
+  );
+  const identity = identityId
+    ? result.list.find((candidate) => candidate.id === identityId)
+    : result.list[0];
+  if (!identity) {
+    throw new Error(
+      identityId
+        ? `Identity not found: ${identityId}`
+        : "No sending identity is available",
+    );
+  }
+  return identity;
+};
+
+const getSubmissionMailboxes = async (connection: JmapConnection) => {
+  const result = await request(connection, (api) =>
+    api.Mailbox.get({
+      accountId: connection.accountId,
+      ids: null,
+      properties: ["id", "role"],
+    }));
+  const idOf = (role: string) =>
+    result.list.find((mailbox) => mailbox.role === role)?.id;
+  const draftsId = idOf("drafts");
+  if (!draftsId) throw new Error("No mailbox with the drafts role");
+  return { draftsId, sentId: idOf("sent") };
+};
+
+// What the server applies to the draft once it has accepted the submission.
+const sentPatch = (draftsId: string, sentId: string | undefined) => ({
+  "keywords/$draft": null,
+  ...(sentId && {
+    [`mailboxIds/${escapeJsonPointerSegment(draftsId)}`]: null,
+    [`mailboxIds/${escapeJsonPointerSegment(sentId)}`]: true,
   }),
 });
+
+// The parts of a draft that sending and replying fill in differently.
+type DraftContent = Pick<
+  WritableEmail,
+  | "subject"
+  | "to"
+  | "cc"
+  | "bcc"
+  | "keywords"
+  | "attachments"
+  | "inReplyTo"
+  | "references"
+  | "textBody"
+  | "htmlBody"
+  | "bodyValues"
+>;
 
 async function submitDraft(
   connection: JmapConnection,
   creationId: string,
   submissionCreationId: string,
-  emailData: Omit<WritableEmail, "mailboxIds">,
+  emailData: DraftContent,
   identityId: string | undefined,
 ): Promise<SendEmailResult> {
+  const identity = await getIdentity(connection, identityId);
+  const { draftsId, sentId } = await getSubmissionMailboxes(connection);
   const emailResult = await request(connection, (api) =>
     api.Email.set({
       accountId: connection.accountId,
-      // No mailboxIds: the request is sent as it always has been.
-      create: { [creationId]: emailData as WritableEmail },
+      create: {
+        [creationId]: {
+          ...emailData,
+          mailboxIds: { [draftsId]: true },
+          from: [{ name: identity.name || null, email: identity.email }],
+        },
+      },
     }));
   const created = emailResult.created?.[creationId];
   if (!created) throw new Error("Failed to create email draft");
@@ -799,8 +869,11 @@ async function submitDraft(
         create: {
           [submissionCreationId]: {
             emailId: created.id,
-            ...(identityId !== undefined && { identityId }),
-          } as WritableEmailSubmission,
+            identityId: identity.id,
+          },
+        },
+        onSuccessUpdateEmail: {
+          [`#${submissionCreationId}`]: sentPatch(draftsId, sentId),
         },
       }),
   );
@@ -814,7 +887,9 @@ async function submitDraft(
 }
 
 /**
- * Creates and submits a new email.
+ * Creates and submits a new email. It is sent from the requested identity, or
+ * from the first one the server returns, and needs a mailbox with the drafts
+ * role. Once submitted, it moves to the sent mailbox when there is one.
  *
  * @param connection Authenticated JMAP connection.
  * @param input Message recipients and content.
@@ -834,13 +909,11 @@ export function sendEmail(
     "submission1",
     {
       subject: input.subject,
-      ...(input.identityId &&
-        { from: [{ email: input.identityId }] as EmailAddress[] }),
       to: [...input.to] as EmailAddress[],
       ...(input.cc && { cc: [...input.cc] as EmailAddress[] }),
       ...(input.bcc && { bcc: [...input.bcc] as EmailAddress[] }),
       keywords: { "$draft": true },
-      bodyValues: createBodyValues(input.textBody, input.htmlBody),
+      ...createBody(input.textBody, input.htmlBody),
       attachments: [],
     },
     input.identityId,
@@ -848,7 +921,8 @@ export function sendEmail(
 }
 
 /**
- * Creates and submits a threaded reply.
+ * Creates and submits a threaded reply, using the identity and mailboxes as
+ * `sendEmail` does.
  *
  * @param connection Authenticated JMAP connection.
  * @param input Original email, recipient behavior, and content.
@@ -873,6 +947,7 @@ export async function replyToEmail(
         "to",
         "cc",
         "replyTo",
+        "messageId",
         "inReplyTo",
         "references",
       ],
@@ -888,23 +963,30 @@ export async function replyToEmail(
     (original.subject?.startsWith("Re: ")
       ? original.subject
       : `Re: ${original.subject}`);
+  // RFC 5322 section 3.6.4: a lone In-Reply-To stands in for missing References.
+  const ancestors = original.references?.length
+    ? original.references
+    : original.inReplyTo?.length === 1
+    ? original.inReplyTo
+    : [];
+  const threading = original.messageId?.length
+    ? {
+      inReplyTo: original.messageId,
+      references: [...ancestors, ...original.messageId],
+    }
+    : {};
   const result = await submitDraft(
     connection,
     "reply1",
     "submission1",
     {
       subject,
-      ...(input.identityId &&
-        { from: [{ email: input.identityId }] as EmailAddress[] }),
       to,
       cc,
       keywords: { "$draft": true },
       attachments: [],
-      inReplyTo: [original.id],
-      references: original.references
-        ? [...original.references, original.id]
-        : [original.id],
-      bodyValues: createBodyValues(input.textBody, input.htmlBody),
+      ...threading,
+      ...createBody(input.textBody, input.htmlBody),
     },
     input.identityId,
   );
