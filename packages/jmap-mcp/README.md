@@ -193,7 +193,9 @@ request. Empty values count as unset, and credentials must not contain control
 characters (trailing whitespace on the bearer token is ignored). The session URL
 must not contain a username or password. A session loaded over `https` that
 names an `http` API URL is refused, and the credential is never sent from an
-`https` session to an `http` URL.
+`https` session to an `http` URL. From an `https` session, a redirected API call
+or upload fails, and a redirect that ends on `http` is refused. Upload and
+download URLs on another `https` origin receive the credential.
 
 An API URL on another origin (scheme, host and port) than the session URL is
 refused. If your server's API is on another origin, set

@@ -496,3 +496,129 @@ for (const { mode, config, header } of modes) {
     }
   });
 }
+
+// Answers in place of fetch for an https session, recording each request.
+// `fetch` sets a response's url to the one it ended on, after any redirect.
+const withResponses = async (
+  respond: (request: Request) => Response,
+  run: (sent: Request[]) => Promise<void>,
+) => {
+  const original = globalThis.fetch;
+  const sent: Request[] = [];
+  globalThis.fetch = (input) => {
+    const request = input as Request;
+    sent.push(request);
+    return Promise.resolve(respond(request));
+  };
+  try {
+    await run(sent);
+  } finally {
+    globalThis.fetch = original;
+  }
+};
+
+const endedOn = (url: string, response: Response): Response =>
+  Object.defineProperty(response, "url", { value: url });
+
+const session = () =>
+  Response.json(
+    fakeSession("https://mail.example.test/api", "https://mail.example.test"),
+  );
+
+const redirect = (status: number) =>
+  new Response(null, {
+    status,
+    headers: { location: "http://mail.example.test/dummy-path" },
+  });
+
+const REDIRECTED = "server redirected the request";
+
+for (const { mode, config } of modes) {
+  for (const status of [301, 302, 303, 307, 308]) {
+    Deno.test(`${mode} mode does not follow a ${status} on an API call or upload`, async () => {
+      await withResponses(
+        (request) => request.method === "GET" ? session() : redirect(status),
+        async (sent) => {
+          const connection = await connectJmap(config(SECURE_URL));
+
+          for (
+            const run of [
+              () =>
+                connection.client.api.Mailbox.get({
+                  accountId: connection.accountId,
+                  ids: null,
+                }),
+              useBlobs(connection)[0]!,
+            ]
+          ) {
+            const error = await assertRejects(run, Error, REDIRECTED) as Error;
+            assert(!error.message.includes("dummy-path"));
+          }
+
+          assertEquals(sent.map((r) => [r.method, r.redirect]), [
+            ["GET", "follow"],
+            ["POST", "manual"],
+            ["POST", "manual"],
+          ]);
+        },
+      );
+    });
+  }
+
+  Deno.test(`${mode} mode refuses a session or blob redirected to http`, async () => {
+    const insecure = "http://mail.example.test/dummy-path";
+
+    await withResponses(
+      () => endedOn(insecure, session()),
+      async () => {
+        await assertRejects(
+          () => connectJmap(config(SECURE_URL)),
+          Error,
+          "redirected to an http URL",
+        );
+      },
+    );
+    await withResponses(
+      (request) =>
+        request.url === SECURE_URL
+          ? session()
+          : endedOn(insecure, new Response("dummy-blob")),
+      async () => {
+        const connection = await connectJmap(config(SECURE_URL));
+
+        await assertRejects(
+          useBlobs(connection)[1]!,
+          Error,
+          "redirected to an http URL",
+        );
+      },
+    );
+  });
+
+  Deno.test(`${mode} mode accepts a session redirected to https`, async () => {
+    await withResponses(
+      () => endedOn("https://mail.example.test/jmap/session", session()),
+      async () => {
+        const connection = await connectJmap(config(SECURE_URL));
+
+        assertEquals(connection.accountId, "account-1");
+      },
+    );
+  });
+}
+
+Deno.test("an http session keeps following redirects", async () => {
+  await withResponses(
+    (request) => request.method === "GET" ? session() : redirect(307),
+    async (sent) => {
+      const connection = await connectJmap({
+        ...bearer("http://mail.example.test/.well-known/jmap"),
+        allowedApiOrigin: "https://mail.example.test",
+      });
+
+      await assertRejects(useBlobs(connection)[0]!, Error, "HTTP status 307");
+
+      assertEquals(sent.map((r) => r.redirect), ["follow", "follow"]);
+    },
+  );
+});

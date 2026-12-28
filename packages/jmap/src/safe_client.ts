@@ -23,9 +23,13 @@ export type JmapApi = LibraryClient["api"];
  * with an `Error`. For a non-2xx response its message holds the HTTP status and,
  * for problem details only, their redacted detail or type.
  *
+ * The session's upload and download URLs may be on another https origin, and the
+ * credential is sent to them there.
+ *
  * From an https session URL, it makes no request to an http URL, including the
- * session's upload and download URLs. Another https origin is accepted for
- * those. Redirects are followed by `fetch`, which this does not check.
+ * session's upload and download URLs. A redirected API call or upload fails
+ * without being followed. The session request and downloads follow redirects,
+ * and a response that ends on an http URL is refused.
  */
 export interface JmapClient {
   /** Batched method calls. */
@@ -265,19 +269,53 @@ const guardApi = (
   ) as JmapApi;
 };
 
-// Covers every URL the session names, after any template is expanded. The
-// library sends nothing when a beforeFetch hook throws.
-const tlsHook = (sessionUrl: string) => {
+// From an https session URL, nothing goes over plain http. `beforeFetch` sees
+// every URL the session names, after any template is expanded, and the library
+// sends nothing when it throws. `fetch` follows redirects after that, so a
+// request with a body is not redirected at all, as a 307 would send it again,
+// and a GET, which session discovery may redirect, must not end on http.
+const tlsHooks = (sessionUrl: string) => {
   const secure = new URL(sessionUrl).protocol === "https:";
 
-  return ({ httpRequest }: { httpRequest: Request }): Request => {
-    if (secure && new URL(httpRequest.url).protocol === "http:") {
+  const beforeFetch = ({ httpRequest }: { httpRequest: Request }): Request => {
+    if (!secure) return httpRequest;
+    if (new URL(httpRequest.url).protocol === "http:") {
       throw new Error(
         "refusing to send credentials to an http URL from an https session, without TLS",
       );
     }
-    return httpRequest;
+    return httpRequest.method === "GET"
+      ? httpRequest
+      : new Request(httpRequest, { redirect: "manual" });
   };
+
+  const afterFetch = async (
+    { httpRequest, httpResponse }: {
+      httpRequest: Request;
+      httpResponse: Response;
+    },
+  ): Promise<Response> => {
+    if (!secure) return httpResponse;
+    const refuse = async (message: string): Promise<never> => {
+      await httpResponse.body?.cancel();
+      throw new Error(message);
+    };
+    const { status, url } = httpResponse;
+    if (httpRequest.method !== "GET" && status >= 300 && status < 400) {
+      return await refuse(
+        "JMAP server redirected the request; a request with a body is not redirected from an https session",
+      );
+    }
+    // Empty for a response that no fetch produced.
+    if (url !== "" && new URL(url).protocol === "http:") {
+      return await refuse(
+        "JMAP server redirected to an http URL; refusing the response to an https session",
+      );
+    }
+    return httpResponse;
+  };
+
+  return { beforeFetch, afterFetch };
 };
 
 /**
@@ -292,6 +330,7 @@ export const createSafeClient = async (sessionUrl: string, auth: Auth) => {
 
   let failed: unknown;
   try {
+    const tls = tlsHooks(sessionUrl);
     const library = new JsonMetaClient({
       sessionUrl,
       auth,
@@ -299,8 +338,9 @@ export const createSafeClient = async (sessionUrl: string, auth: Auth) => {
       // The default prints to the console.
       onWarning: () => {},
       hooks: {
-        beforeFetch: [tlsHook(sessionUrl)],
-        afterFetch: [sessionHook(sessionUrl)],
+        beforeFetch: [tls.beforeFetch],
+        // The session is read only from a response that was not refused.
+        afterFetch: [tls.afterFetch, sessionHook(sessionUrl)],
       },
     });
     const client: JmapClient = {

@@ -91,10 +91,15 @@ An API URL on another origin than the session URL is refused. To allow one, pass
 `allowedApiOrigin`, such as `"https://api.example.com"`, to `connectJmap` with
 either kind of credential.
 
+The upload and download URLs that the session names may be on another `https`
+origin than the session URL. **The client sends your credential to them there.**
+
 From an `https` session URL, the client makes no request to an `http` URL. An
 `http` upload or download URL in the session therefore fails when it is used,
-not when connecting. Upload and download URLs on another `https` origin are
-used. Redirects are followed by `fetch`, which this does not check.
+not when connecting. A redirected API call or upload fails without being
+followed. The session request and downloads follow redirects, and a response
+that ends on an `http` URL is refused. An intermediate `http` step in such a
+chain of redirects is not detected.
 
 ## Development
 
