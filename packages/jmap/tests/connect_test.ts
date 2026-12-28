@@ -190,23 +190,31 @@ for (const [name, credentials, message] of rejected) {
   });
 }
 
-// Serves a session for an https URL without needing a certificate.
-const withSessionApiUrl = async (
-  apiUrl: string,
-  run: (requested: string[]) => Promise<void>,
+// Answers in place of fetch for an https session, recording each request.
+// `fetch` sets a response's url to the one it ended on, after any redirect.
+const withResponses = async (
+  respond: (request: Request) => Response,
+  run: (sent: Request[]) => Promise<void>,
 ) => {
   const original = globalThis.fetch;
-  const requested: string[] = [];
+  const sent: Request[] = [];
   globalThis.fetch = (input) => {
-    requested.push(input instanceof Request ? input.url : String(input));
-    return Promise.resolve(Response.json(fakeSession(apiUrl)));
+    const request = input as Request;
+    sent.push(request);
+    return Promise.resolve(respond(request));
   };
   try {
-    await run(requested);
+    await run(sent);
   } finally {
     globalThis.fetch = original;
   }
 };
+
+type Run = (sent: Request[]) => Promise<void>;
+
+// Serves a session for an https URL without needing a certificate.
+const withSessionApiUrl = (apiUrl: string, run: Run) =>
+  withResponses(() => Response.json(fakeSession(apiUrl)), run);
 
 const SECURE_URL = "https://mail.example.test/.well-known/jmap";
 
@@ -214,13 +222,13 @@ for (const { mode, config } of modes) {
   Deno.test(`${mode} mode refuses an http apiUrl from an https session`, async () => {
     await withSessionApiUrl(
       "http://mail.example.test/api",
-      async (requested) => {
+      async (sent) => {
         await assertRejects(
           () => connectJmap(config(SECURE_URL)),
           Error,
           "names an http apiUrl",
         );
-        assertEquals(requested, [SECURE_URL]);
+        assertEquals(sent.map((r) => r.url), [SECURE_URL]);
       },
     );
   });
@@ -261,25 +269,25 @@ const badUrls: ReadonlyArray<[string, string, string]> = [
 for (const { mode, config } of modes) {
   for (const [name, url, message] of badUrls) {
     Deno.test(`${mode} mode rejects a session URL with ${name} before any request`, async () => {
-      await withSessionApiUrl("/api", async (requested) => {
+      await withSessionApiUrl("/api", async (sent) => {
         const error = await assertRejects(
           () => connectJmap(config(url)),
           Error,
         );
         assertEquals(error.message, message);
-        assertEquals(requested, []);
+        assertEquals(sent, []);
       });
     });
   }
 
   Deno.test(`${mode} mode rejects an unparsable apiUrl without quoting it`, async () => {
-    await withSessionApiUrl("http://[dummy-bad", async (requested) => {
+    await withSessionApiUrl("http://[dummy-bad", async (sent) => {
       const error = await assertRejects(
         () => connectJmap(config(SECURE_URL)),
         Error,
       );
       assertEquals(error.message, "JMAP session names an invalid apiUrl");
-      assertEquals(requested, [SECURE_URL]);
+      assertEquals(sent.map((r) => r.url), [SECURE_URL]);
     });
   });
 }
@@ -328,24 +336,14 @@ for (const { mode, config, header } of modes) {
 }
 
 // Answers every request, so that anything sent over https or http is recorded.
-const withBlobSession = async (
-  blobOrigin: string,
-  run: (sent: Request[]) => Promise<void>,
-) => {
-  const original = globalThis.fetch;
-  const sent: Request[] = [];
-  globalThis.fetch = (input) => {
-    sent.push(input as Request);
-    return Promise.resolve(
-      Response.json(fakeSession("https://mail.example.test/api", blobOrigin)),
-    );
-  };
-  try {
-    await run(sent);
-  } finally {
-    globalThis.fetch = original;
-  }
-};
+const withBlobSession = (blobOrigin: string, run: Run) =>
+  withResponses(
+    () =>
+      Response.json(
+        fakeSession("https://mail.example.test/api", blobOrigin),
+      ),
+    run,
+  );
 
 const useBlobs = ({ client }: JmapConnection) => [
   () => client.blob.upload("x", { accountId: "account-1" }),
@@ -403,7 +401,7 @@ for (const { mode, config, header } of modes) {
         ["https://mail.example.test:8443/api", undefined],
       ] as const
     ) {
-      await withSessionApiUrl(apiUrl, async (requested) => {
+      await withSessionApiUrl(apiUrl, async (sent) => {
         const error = await assertRejects(
           () => connectJmap({ ...config(SECURE_URL), allowedApiOrigin }),
           Error,
@@ -414,7 +412,7 @@ for (const { mode, config, header } of modes) {
             new URL(apiUrl).origin
           }, which is not the session URL's origin; to allow it, set allowedApiOrigin to that origin`,
         );
-        assertEquals(requested, [SECURE_URL]);
+        assertEquals(sent.map((r) => r.url), [SECURE_URL]);
       });
     }
   });
@@ -481,7 +479,7 @@ for (const { mode, config, header } of modes) {
         "https://api.example.test#",
       ]
     ) {
-      await withSessionApiUrl("/api", async (requested) => {
+      await withSessionApiUrl("/api", async (sent) => {
         const error = await assertRejects(
           () => connectJmap({ ...config(SECURE_URL), allowedApiOrigin }),
           Error,
@@ -491,31 +489,11 @@ for (const { mode, config, header } of modes) {
           "JMAP allowedApiOrigin must be one http or https origin, such as https://api.example.com",
           allowedApiOrigin,
         );
-        assertEquals(requested, []);
+        assertEquals(sent, []);
       });
     }
   });
 }
-
-// Answers in place of fetch for an https session, recording each request.
-// `fetch` sets a response's url to the one it ended on, after any redirect.
-const withResponses = async (
-  respond: (request: Request) => Response,
-  run: (sent: Request[]) => Promise<void>,
-) => {
-  const original = globalThis.fetch;
-  const sent: Request[] = [];
-  globalThis.fetch = (input) => {
-    const request = input as Request;
-    sent.push(request);
-    return Promise.resolve(respond(request));
-  };
-  try {
-    await run(sent);
-  } finally {
-    globalThis.fetch = original;
-  }
-};
 
 const endedOn = (url: string, response: Response): Response =>
   Object.defineProperty(response, "url", { value: url });

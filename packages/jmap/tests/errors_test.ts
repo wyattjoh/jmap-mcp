@@ -33,9 +33,6 @@ const modes = [
   },
 ] as const;
 
-const secretsFor = (mode: string): readonly string[] =>
-  modes.find((candidate) => candidate.mode === mode)!.secrets;
-
 const NOT_A_SESSION =
   "JMAP server did not return a session: expected capabilities, accounts and a string apiUrl";
 
@@ -325,7 +322,7 @@ Deno.test("concurrent operations send separate requests", async () => {
   assertEquals(batches.map((calls) => calls.length), Array(11).fill(1));
 });
 
-for (const { mode, credential, header } of modes) {
+for (const { mode, credential, header, secrets } of modes) {
   Deno.test(`${mode} mode: a problem type stands in for a missing detail`, async () => {
     await using server = startFakeServer({
       authorization: header,
@@ -361,7 +358,7 @@ for (const { mode, credential, header } of modes) {
     );
 
     assertEquals(Object.keys(error as object), ["description"]);
-    assertClean(error, secretsFor(mode));
+    assertClean(error, secrets);
   });
 
   Deno.test(`${mode} mode: blob and isolated call failures are sanitized`, async () => {
@@ -391,7 +388,7 @@ for (const { mode, credential, header } of modes) {
     ) {
       const error = await assertRejects(run, Error) as Error;
       assert(/^JMAP request failed with HTTP status \d+$/.test(error.message));
-      assertClean(error, secretsFor(mode));
+      assertClean(error, secrets);
     }
   });
 }

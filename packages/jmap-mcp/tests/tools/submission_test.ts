@@ -1,9 +1,7 @@
 import { assertEquals } from "@std/assert";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { JmapConnection } from "@wyattjoh/jmap";
 import { registerEmailSubmissionTools } from "../../src/tools/submission.ts";
+import { connectClient } from "./connect_client.ts";
 import { startSubmissionServer } from "../../../jmap/tests/submission_server.ts";
 
 const callTool = async (
@@ -11,21 +9,12 @@ const callTool = async (
   name: string,
   args: Record<string, unknown>,
 ): Promise<unknown> => {
-  const server = new McpServer({ name: "test", version: "0.0.1" });
-  registerEmailSubmissionTools(server, connection);
-  const client = new Client({ name: "test-client", version: "0.0.1" });
-  const [clientTransport, serverTransport] = InMemoryTransport
-    .createLinkedPair();
-  await server.connect(serverTransport);
-  await client.connect(clientTransport);
-  try {
-    const result = await client.callTool({ name, arguments: args });
-    const [content] = result.content as [{ text: string }];
-    return JSON.parse(content.text);
-  } finally {
-    await client.close();
-    await server.close();
-  }
+  await using client = await connectClient((server) =>
+    registerEmailSubmissionTools(server, connection)
+  );
+  const result = await client.callTool({ name, arguments: args });
+  const [content] = result.content as [{ text: string }];
+  return JSON.parse(content.text);
 };
 
 Deno.test("send_email submits a valid draft", async () => {

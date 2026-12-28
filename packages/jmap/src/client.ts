@@ -676,6 +676,26 @@ export async function getSearchUpdates(
 const escapeJsonPointerSegment = (segment: string): string =>
   segment.replaceAll("~", "~0").replaceAll("/", "~1");
 
+type EmailUpdate = NonNullable<
+  NonNullable<Parameters<JmapApi["Email"]["set"]>[0]>["update"]
+>;
+
+const updateEmails = async (
+  connection: JmapConnection,
+  update: EmailUpdate,
+): Promise<UpdateEmailsResult> => {
+  const result = await request(connection, (api) =>
+    api.Email.set({
+      accountId: connection.accountId,
+      update,
+    }));
+
+  return {
+    updated: result.updated as UpdateEmailsResult["updated"],
+    notUpdated: result.notUpdated as UpdateEmailsResult["notUpdated"],
+  };
+};
+
 /**
  * Updates read and flagged keywords without replacing unrelated keywords.
  *
@@ -702,16 +722,7 @@ export async function markEmails(
   const update = Object.fromEntries(
     input.ids.map((id) => [id, patch]),
   );
-  const result = await request(connection, (api) =>
-    api.Email.set({
-      accountId: connection.accountId,
-      update,
-    }));
-
-  return {
-    updated: result.updated as UpdateEmailsResult["updated"],
-    notUpdated: result.notUpdated as UpdateEmailsResult["notUpdated"],
-  };
+  return await updateEmails(connection, update);
 }
 
 /**
@@ -730,16 +741,7 @@ export async function moveEmails(
       id,
     ) => [id, { mailboxIds: { [input.mailboxId]: true as const } }]),
   );
-  const result = await request(connection, (api) =>
-    api.Email.set({
-      accountId: connection.accountId,
-      update,
-    }));
-
-  return {
-    updated: result.updated as UpdateEmailsResult["updated"],
-    notUpdated: result.notUpdated as UpdateEmailsResult["notUpdated"],
-  };
+  return await updateEmails(connection, update);
 }
 
 /**
@@ -782,16 +784,7 @@ export async function patchEmailMailboxes(
   const update = Object.fromEntries(
     input.ids.map((id) => [id, patch]),
   );
-  const result = await request(connection, (api) =>
-    api.Email.set({
-      accountId: connection.accountId,
-      update,
-    }));
-
-  return {
-    updated: result.updated as UpdateEmailsResult["updated"],
-    notUpdated: result.notUpdated as UpdateEmailsResult["notUpdated"],
-  };
+  return await updateEmails(connection, update);
 }
 
 /**
@@ -925,8 +918,6 @@ type DraftContent = Pick<
   | "to"
   | "cc"
   | "bcc"
-  | "keywords"
-  | "attachments"
   | "inReplyTo"
   | "references"
   | "textBody"
@@ -937,7 +928,6 @@ type DraftContent = Pick<
 async function submitDraft(
   connection: JmapConnection,
   creationId: string,
-  submissionCreationId: string,
   compose: (sender: string) => DraftContent,
   identityId: string | undefined,
 ): Promise<SendEmailResult> {
@@ -950,6 +940,8 @@ async function submitDraft(
         [creationId]: {
           ...compose(identity.email),
           mailboxIds: { [draftsId]: true },
+          keywords: { "$draft": true },
+          attachments: [],
           from: [{ name: identity.name || null, email: identity.email }],
         },
       },
@@ -963,14 +955,14 @@ async function submitDraft(
       api.EmailSubmission.set({
         accountId: connection.accountId,
         create: {
-          [submissionCreationId]: {
+          submission1: {
             emailId: created.id,
             identityId: identity.id,
           },
         },
       }),
   );
-  const submission = submissionResult.created?.[submissionCreationId];
+  const submission = submissionResult.created?.submission1;
 
   const warning = submission &&
     await fileSentEmail(connection, created.id, sentPatch(draftsId, sentId));
@@ -1004,15 +996,12 @@ export function sendEmail(
   return submitDraft(
     connection,
     "draft1",
-    "submission1",
     () => ({
       subject: input.subject,
       to: [...input.to] as EmailAddress[],
       ...(input.cc && { cc: [...input.cc] as EmailAddress[] }),
       ...(input.bcc && { bcc: [...input.bcc] as EmailAddress[] }),
-      keywords: { "$draft": true },
       ...createBody(input.textBody, input.htmlBody),
-      attachments: [],
     }),
     input.identityId,
   );
@@ -1106,12 +1095,9 @@ export async function replyToEmail(
   const result = await submitDraft(
     connection,
     "reply1",
-    "submission1",
     (sender) => ({
       subject,
       ...replyRecipients(original, sender, input.replyAll),
-      keywords: { "$draft": true },
-      attachments: [],
       ...threading,
       ...createBody(input.textBody, input.htmlBody),
     }),

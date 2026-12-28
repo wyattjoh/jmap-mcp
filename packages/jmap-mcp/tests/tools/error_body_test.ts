@@ -1,12 +1,10 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { connectJmap, type ConnectJmapInput } from "@wyattjoh/jmap";
 
 import { startFakeServer } from "../../../jmap/tests/fake_server.ts";
 import { registerEmailTools } from "../../src/tools/email.ts";
 import { registerEmailSubmissionTools } from "../../src/tools/submission.ts";
+import { connectClient } from "./connect_client.ts";
 
 const modes = [
   {
@@ -43,21 +41,12 @@ const callTool = async (
   call: (typeof tools)[number],
 ) => {
   const connection = await connectJmap(input);
-  const server = new McpServer({ name: "test", version: "0.0.1" });
-  registerEmailTools(server, connection);
-  registerEmailSubmissionTools(server, connection);
-  const client = new Client({ name: "test-client", version: "0.0.1" });
-  const [clientTransport, serverTransport] = InMemoryTransport
-    .createLinkedPair();
-  await Promise.all([
-    server.connect(serverTransport),
-    client.connect(clientTransport),
-  ]);
+  await using client = await connectClient((server) => {
+    registerEmailTools(server, connection);
+    registerEmailSubmissionTools(server, connection);
+  });
 
-  const result = await client.callTool({ ...call });
-  await client.close();
-  await server.close();
-  return JSON.stringify(result);
+  return JSON.stringify(await client.callTool({ ...call }));
 };
 
 for (const { mode, credential, header, decoded, secrets } of modes) {
