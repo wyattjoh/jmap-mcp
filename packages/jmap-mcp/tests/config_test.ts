@@ -115,8 +115,15 @@ Deno.test("invalid characters are rejected without printing the value", () => {
   }
 });
 
-Deno.test("trailing whitespace on a bearer token is dropped", () => {
+Deno.test("whitespace around a bearer token is dropped", () => {
   for (const suffix of ["\r\n", "\t", "\n "]) {
+    assertEquals(
+      parseJmapEnvironment({
+        JMAP_SESSION_URL: URL,
+        JMAP_BEARER_TOKEN: `${suffix}${T}`,
+      }).bearerToken,
+      T,
+    );
     const config = parseJmapEnvironment({
       JMAP_SESSION_URL: URL,
       JMAP_BEARER_TOKEN: `${T}${suffix}`,
@@ -148,4 +155,45 @@ Deno.test("a colon in the password is accepted", () => {
     JMAP_PASSWORD: "dummy:pass",
   });
   assertEquals(config.password, "dummy:pass");
+});
+
+Deno.test("JMAP_ALLOWED_API_ORIGIN reaches the settings in both modes", () => {
+  const origin = "https://api.example.test";
+  for (
+    const credential of [
+      { JMAP_BEARER_TOKEN: T },
+      { JMAP_USERNAME: U, JMAP_PASSWORD: P },
+    ]
+  ) {
+    const config = parseJmapEnvironment({
+      JMAP_SESSION_URL: URL,
+      JMAP_ALLOWED_API_ORIGIN: origin,
+      ...credential,
+    });
+    assertEquals(config.allowedApiOrigin, origin);
+  }
+});
+
+Deno.test("a bad JMAP_ALLOWED_API_ORIGIN is named but not quoted", () => {
+  for (
+    const origin of [
+      "dummy",
+      "ftp://dummy.test",
+      "https://dummy.test/path",
+      "https://dummy.test?",
+      "https://dummy:login@dummy.test",
+    ]
+  ) {
+    const error = assertThrows(
+      () =>
+        parseJmapEnvironment({
+          JMAP_SESSION_URL: URL,
+          JMAP_BEARER_TOKEN: T,
+          JMAP_ALLOWED_API_ORIGIN: origin,
+        }),
+      Error,
+      "JMAP_ALLOWED_API_ORIGIN must be one http or https origin",
+    );
+    assert(!error.message.includes("dummy.test"), error.message);
+  }
 });

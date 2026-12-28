@@ -8,8 +8,8 @@ import { registerEmailTools } from "./tools/email.ts";
 import { registerEmailSubmissionTools } from "./tools/submission.ts";
 import { formatError } from "./utils.ts";
 
-// The Basic auth names are newer than some narrow --allow-env lists, so a name
-// that is not granted counts as unset instead of stopping a bearer setup.
+// Some names are newer than some narrow --allow-env lists, so one that is not
+// granted counts as unset instead of stopping an existing setup.
 const readOptionalEnv = (variable: string): string | undefined =>
   Deno.permissions.querySync({ name: "env", variable }).state === "granted"
     ? Deno.env.get(variable)
@@ -22,7 +22,20 @@ const getJMAPConfig = () =>
     JMAP_USERNAME: readOptionalEnv("JMAP_USERNAME"),
     JMAP_PASSWORD: readOptionalEnv("JMAP_PASSWORD"),
     JMAP_ACCOUNT_ID: Deno.env.get("JMAP_ACCOUNT_ID"),
+    JMAP_ALLOWED_API_ORIGIN: readOptionalEnv("JMAP_ALLOWED_API_ORIGIN"),
   });
+
+// Names this server's settings where the client package names its own.
+const describeConnectionError = (error: unknown): string => {
+  const { code, apiOrigin } = (error ?? {}) as {
+    code?: unknown;
+    apiOrigin?: unknown;
+  };
+  if (code === "ERR_JMAP_API_ORIGIN_REFUSED") {
+    return `JMAP session names an apiUrl at ${apiOrigin}, which is not the origin of JMAP_SESSION_URL; to allow it, set JMAP_ALLOWED_API_ORIGIN to that origin and list its host in --allow-net`;
+  }
+  return formatError(error);
+};
 
 const createServer = async () => {
   const server = new McpServer({
@@ -63,7 +76,7 @@ const main = async () => {
   try {
     server = await createServer();
   } catch (error) {
-    console.error("JMAP connection failed:", formatError(error));
+    console.error("JMAP connection failed:", describeConnectionError(error));
     console.error(
       "Please check JMAP_SESSION_URL, and either JMAP_BEARER_TOKEN or both JMAP_USERNAME and JMAP_PASSWORD.",
     );

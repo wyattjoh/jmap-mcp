@@ -11,6 +11,7 @@ export interface JmapEnvironment {
   readonly JMAP_USERNAME?: string | undefined;
   readonly JMAP_PASSWORD?: string | undefined;
   readonly JMAP_ACCOUNT_ID?: string | undefined;
+  readonly JMAP_ALLOWED_API_ORIGIN?: string | undefined;
 }
 
 const ALLOW_ENV_HINT =
@@ -23,6 +24,17 @@ const secret = (name: string) =>
   );
 
 const sessionUrl = z.string().url().describe("JMAP server session URL");
+
+// One http or https origin: anything beyond it, even an empty query, shows up in
+// href.
+const allowedOrigin = z.string().refine(
+  (value) => {
+    const url = globalThis.URL.parse(value);
+    return url !== null && ["http:", "https:"].includes(url.protocol) &&
+      url.href === `${url.origin}/`;
+  },
+  "JMAP_ALLOWED_API_ORIGIN must be one http or https origin, such as https://api.example.com",
+);
 
 const BearerSchema = z.object({
   sessionUrl,
@@ -50,12 +62,21 @@ export function parseJmapEnvironment(
   env: JmapEnvironment,
 ): ConnectJmapInput {
   const url = env.JMAP_SESSION_URL || undefined;
-  // Trailing whitespace has always been harmless on a token, so it is not an error.
-  const bearerToken = env.JMAP_BEARER_TOKEN?.replace(/[\t\n\r ]+$/, "") ||
-    undefined;
+  // Whitespace around a token has no meaning in a header, so it is not an error.
+  const bearerToken = env.JMAP_BEARER_TOKEN?.replace(
+    /^[\t\n\r ]+|[\t\n\r ]+$/g,
+    "",
+  ) || undefined;
   const username = env.JMAP_USERNAME || undefined;
   const password = env.JMAP_PASSWORD || undefined;
   const accountId = env.JMAP_ACCOUNT_ID || undefined;
+  const allowedApiOrigin = env.JMAP_ALLOWED_API_ORIGIN || undefined;
+  const options = {
+    accountId,
+    ...(allowedApiOrigin !== undefined && {
+      allowedApiOrigin: allowedOrigin.parse(allowedApiOrigin),
+    }),
+  };
 
   if (url === undefined) {
     throw new Error("Missing required environment variable: JMAP_SESSION_URL");
@@ -69,7 +90,7 @@ export function parseJmapEnvironment(
     }
     return {
       ...BearerSchema.parse({ sessionUrl: url, bearerToken }),
-      accountId,
+      ...options,
     };
   }
 
@@ -81,6 +102,6 @@ export function parseJmapEnvironment(
 
   return {
     ...BasicSchema.parse({ sessionUrl: url, username, password }),
-    accountId,
+    ...options,
   };
 }

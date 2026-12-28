@@ -1,17 +1,20 @@
-import JamClient from "jmap-jam";
 import type {
-  Email,
   EmailAddress,
-  EmailCreate,
-  EmailFilterCondition,
-  FilterCondition,
+  EmailFilter as EmailFilterCondition,
   Mailbox,
-  MailboxFilterCondition,
+  ReadableEmail as Email,
   Session,
   SetError,
   Thread,
-} from "jmap-rfc-types";
-import type { GetEmailArguments } from "jmap-jam";
+  WritableEmail,
+} from "json-meta-client/rfc-types";
+
+import {
+  type Auth,
+  createSafeClient,
+  type JmapApi,
+  type JmapClient,
+} from "./safe_client.ts";
 
 /**
  * Connection details for a JMAP server that takes a bearer token, such as an API
@@ -21,6 +24,7 @@ export interface JmapConnectionConfig {
   readonly sessionUrl: string;
   readonly bearerToken: string;
   readonly accountId: string | undefined;
+  readonly allowedApiOrigin?: string | undefined;
 }
 
 /**
@@ -34,6 +38,7 @@ export interface JmapBasicConnectionConfig {
   readonly password: string;
   readonly bearerToken?: undefined;
   readonly accountId: string | undefined;
+  readonly allowedApiOrigin?: string | undefined;
 }
 
 /**
@@ -49,12 +54,13 @@ export type ConnectJmapInput =
 /**
  * An authenticated JMAP connection with resolved account metadata.
  *
- * `client` holds the credential, so never log or serialize the connection. The
- * check that refuses to move from https to http covers the session's `apiUrl`
- * only, not its upload, download or event source URLs.
+ * `client` holds the credential, so never log or serialize the connection. It
+ * sends the credential to the session's upload and download URLs, even on another
+ * https origin. From an https session URL, `client` makes no request to an http
+ * URL. An http upload or download URL does not stop the connection, only its use.
  */
 export interface JmapConnection {
-  readonly client: JamClient;
+  readonly client: JmapClient;
   readonly accountId: string;
   readonly isReadOnly: boolean;
   readonly capabilities: Session["capabilities"];
@@ -145,13 +151,18 @@ export interface DeleteEmailsInput {
   readonly ids: readonly string[];
 }
 
+// A recipient's name may be left out, and is then not sent.
+type Recipient =
+  & Pick<EmailAddress, "email">
+  & Partial<Pick<EmailAddress, "name">>;
+
 /**
  * Fields required to compose and submit a new email.
  */
 export interface SendEmailInput {
-  readonly to: readonly EmailAddress[];
-  readonly cc: readonly EmailAddress[] | undefined;
-  readonly bcc: readonly EmailAddress[] | undefined;
+  readonly to: readonly Recipient[];
+  readonly cc: readonly Recipient[] | undefined;
+  readonly bcc: readonly Recipient[] | undefined;
   readonly subject: string;
   readonly textBody: string | undefined;
   readonly htmlBody: string | undefined;
@@ -271,6 +282,11 @@ export interface SendEmailResult {
   readonly emailId: string;
   readonly submissionId: string | undefined;
   readonly sent: boolean;
+  /**
+   * Present when the message was sent but could not be taken out of Drafts.
+   * It must not be sent again.
+   */
+  readonly warning?: string | undefined;
 }
 
 /**
@@ -288,84 +304,55 @@ const assertNoControlCharacters = (name: string, value: string): void => {
   }
 };
 
-const basicAuthHeader = (username: string, password: string): string => {
-  if (username.includes(":")) {
-    throw new Error("JMAP username must not contain a colon");
-  }
-  assertNoControlCharacters("username", username);
-  assertNoControlCharacters("password", password);
-
-  const bytes = new TextEncoder().encode(`${username}:${password}`);
-  return `Basic ${
-    btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""))
-  }`;
-};
-
 const CREDENTIAL_SHAPE =
   "Provide either a non-empty bearerToken, or a non-empty username and password";
 
 const isNonEmptyString = (value: unknown): value is string =>
   typeof value === "string" && value !== "";
 
-const createBearerClient = (
-  sessionUrl: string,
-  bearerToken: unknown,
-): JamClient => {
-  // Headers trims trailing whitespace, so a token carrying it, as one read from
-  // a file often does, has always worked. Drop it before validating.
+// The library refuses a blank token or username, with an error that holds it.
+const isNonBlankString = (value: unknown): value is string =>
+  typeof value === "string" && value.trim() !== "";
+
+const bearerAuth = (bearerToken: unknown): Auth => {
+  // Headers trims a header value, so a token with whitespace around it, as one
+  // read from a file often has, has always worked. Drop it before validating,
+  // so that the token redacted is the one sent.
   const token = typeof bearerToken === "string"
-    ? bearerToken.replace(/[\t\n\r ]+$/, "")
+    ? bearerToken.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "")
     : bearerToken;
-  if (!isNonEmptyString(token)) throw new Error(CREDENTIAL_SHAPE);
+  if (!isNonBlankString(token)) throw new Error(CREDENTIAL_SHAPE);
   assertNoControlCharacters("bearer token", token);
-  return new JamClient({ sessionUrl, bearerToken: token });
+  return token;
 };
 
-const createBasicClient = async (
-  sessionUrl: string,
-  username: string,
-  password: string,
-): Promise<JamClient> => {
-  const authHeader = basicAuthHeader(username, password);
-
-  // The JamClient constructor always requests the session with a Bearer header
-  // and has no option for another scheme. Giving it the password would send it
-  // as a token, and replacing its session promise would leave a rejection
-  // unhandled. Point it at an inline placeholder without a secret, let that
-  // settle, then load the real session with the Basic header.
-  const client = new JamClient({
-    sessionUrl: "data:application/json,{}",
-    bearerToken: "",
-  });
-  await client.session;
-  client.authHeader = authHeader;
-  client.session = JamClient.loadSession(sessionUrl, authHeader);
-  return client;
-};
-
-const createClient = (
-  sessionUrl: string,
+const resolveAuth = (
   bearerToken: unknown,
   username: unknown,
   password: unknown,
-): Promise<JamClient> => {
+): Auth => {
   if (username === undefined && password === undefined) {
-    return Promise.resolve(createBearerClient(sessionUrl, bearerToken));
+    return bearerAuth(bearerToken);
   }
   // Untyped callers can pass shapes that the types rule out.
   if (
-    bearerToken !== undefined || !isNonEmptyString(username) ||
+    bearerToken !== undefined || !isNonBlankString(username) ||
     !isNonEmptyString(password)
   ) {
     throw new Error(CREDENTIAL_SHAPE);
   }
-  return createBasicClient(sessionUrl, username, password);
+  if (username.includes(":")) {
+    throw new Error("JMAP username must not contain a colon");
+  }
+  assertNoControlCharacters("username", username);
+  assertNoControlCharacters("password", password);
+  return { username, password };
 };
 
 // Parse errors from URL quote their input, so replace them with fixed messages.
-const parseUrl = (url: string, base: URL | undefined, message: string): URL => {
+const parseUrl = (url: string, message: string): URL => {
   try {
-    return new URL(url, base);
+    return new URL(url);
   } catch {
     throw new Error(message);
   }
@@ -374,7 +361,6 @@ const parseUrl = (url: string, base: URL | undefined, message: string): URL => {
 const parseSessionUrl = (sessionUrl: string): URL => {
   const url = parseUrl(
     sessionUrl,
-    undefined,
     "JMAP session URL is not a valid URL",
   );
   if (url.username !== "" || url.password !== "") {
@@ -383,12 +369,47 @@ const parseSessionUrl = (sessionUrl: string): URL => {
   return url;
 };
 
-const assertNoDowngrade = (sessionUrl: URL, apiUrl: string): void => {
-  const api = parseUrl(
-    apiUrl,
-    sessionUrl,
-    "JMAP session names an invalid apiUrl",
+// A code lets an adapter describe the refusal in its own settings' names.
+const originError = (
+  message: string,
+  details: { readonly code: string; readonly apiOrigin?: string },
+): Error => Object.assign(new Error(message), details);
+
+const parseAllowedApiOrigin = (value: string | undefined) => {
+  if (value === undefined) return undefined;
+  const url = URL.parse(value);
+  // Anything beyond an origin, even an empty query, shows up in href.
+  if (
+    url === null || !["http:", "https:"].includes(url.protocol) ||
+    url.href !== `${url.origin}/`
+  ) {
+    throw originError(
+      "JMAP allowedApiOrigin must be one http or https origin, such as https://api.example.com",
+      { code: "ERR_JMAP_INVALID_API_ORIGIN" },
+    );
+  }
+  return url.origin;
+};
+
+const assertTrustedOrigin = (
+  sessionUrl: URL,
+  apiUrl: string,
+  allowedOrigin: string | undefined,
+  redact: (text: string) => string,
+): void => {
+  const { origin } = new URL(apiUrl);
+  if (origin === sessionUrl.origin || origin === allowedOrigin) return;
+  // The server chose the host, so it could be an echo of the credential.
+  const shown = redact(origin);
+  throw originError(
+    `JMAP session names an apiUrl at ${shown}, which is not the session URL's origin; to allow it, set allowedApiOrigin to that origin`,
+    { code: "ERR_JMAP_API_ORIGIN_REFUSED", apiOrigin: shown },
   );
+};
+
+// The session's apiUrl is already absolute when it gets here.
+const assertNoDowngrade = (sessionUrl: URL, apiUrl: string): void => {
+  const api = new URL(apiUrl);
   if (sessionUrl.protocol === "https:" && api.protocol === "http:") {
     throw new Error(
       "JMAP session loaded over https names an http apiUrl; refusing to send credentials without TLS",
@@ -399,11 +420,19 @@ const assertNoDowngrade = (sessionUrl: URL, apiUrl: string): void => {
 /**
  * Creates an authenticated JMAP connection and resolves its mail account.
  * Only the supplied credential is sent, in its own authentication scheme. A
- * session URL holding a username or password is rejected, as is a session loaded
- * over https that names an http API URL.
+ * session URL or API URL holding a username or password is rejected, as is a
+ * session loaded over https that names an http API URL. A relative API URL is resolved against
+ * the session URL.
+ *
+ * An API URL on another origin than the session URL is refused unless
+ * `allowedApiOrigin` names that origin, and http from an https session is
+ * refused either way. The refusal is an `Error` with `code`
+ * `ERR_JMAP_API_ORIGIN_REFUSED` and the refused `apiOrigin`. An
+ * `allowedApiOrigin` that is not one http or https origin is rejected before
+ * any request, with `code` `ERR_JMAP_INVALID_API_ORIGIN`.
  *
  * @param config JMAP session URL, either a bearer token or a username and
- * password, and an optional account override.
+ * password, and optionally an account override and another API origin.
  * @returns The connected client and resolved account capabilities.
  */
 export async function connectJmap(
@@ -417,19 +446,29 @@ export async function connectJmap(
     accountId: requestedAccountId,
   } = config;
   const parsedSessionUrl = parseSessionUrl(sessionUrl);
-  const client = await createClient(
+  const allowedOrigin = parseAllowedApiOrigin(config.allowedApiOrigin);
+  const { client, session, redact } = await createSafeClient(
     sessionUrl,
-    bearerToken,
-    username,
-    password,
+    resolveAuth(bearerToken, username, password),
   );
-  const session = await client.session;
   assertNoDowngrade(parsedSessionUrl, session.apiUrl);
-  const accountId = requestedAccountId ?? await client.getPrimaryAccount();
+  assertTrustedOrigin(
+    parsedSessionUrl,
+    session.apiUrl,
+    allowedOrigin,
+    redact,
+  );
+  const accountId = requestedAccountId ??
+    session.primaryAccounts?.["urn:ietf:params:jmap:mail"]!;
   const account = session.accounts[accountId];
 
   if (!account) {
-    throw new Error(`JMAP account not found: ${accountId}`);
+    // An ID from the session is the server's text, so only the caller's is named.
+    throw new Error(
+      requestedAccountId === undefined
+        ? "JMAP account not found: the session names no usable primary mail account"
+        : `JMAP account not found: ${requestedAccountId}`,
+    );
   }
 
   return {
@@ -439,6 +478,14 @@ export async function connectJmap(
     capabilities: session.capabilities,
   };
 }
+
+// The library batches calls made in the same microtask. Give each call its own
+// request, so concurrent operations cannot share creation IDs or add up past
+// the server's maxCallsInRequest.
+const request = <R>(
+  connection: JmapConnection,
+  run: (api: JmapApi) => R,
+): R => connection.client.isolated(run);
 
 /**
  * Searches email IDs in newest-first order.
@@ -451,14 +498,15 @@ export async function searchEmails(
   connection: JmapConnection,
   input: SearchEmailsInput,
 ): Promise<SearchEmailsResult> {
-  const [result] = await connection.client.api.Email.query({
-    accountId: connection.accountId,
-    ...(input.filter && { filter: input.filter }),
-    limit: input.limit,
-    position: input.position,
-    calculateTotal: true,
-    sort: [{ property: "receivedAt", isAscending: false }],
-  });
+  const result = await request(connection, (api) =>
+    api.Email.query({
+      accountId: connection.accountId,
+      ...(input.filter && { filter: input.filter }),
+      limit: input.limit,
+      position: input.position,
+      calculateTotal: true,
+      sort: [{ property: "receivedAt", isAscending: false }],
+    }));
 
   return {
     ids: result.ids,
@@ -482,20 +530,21 @@ export async function getMailboxes(
   connection: JmapConnection,
   input: GetMailboxesInput,
 ): Promise<GetMailboxesResult> {
-  const filter: FilterCondition<MailboxFilterCondition> | undefined =
-    input.parentId ? { parentId: input.parentId } : undefined;
-  const [queryResult] = await connection.client.api.Mailbox.query({
-    accountId: connection.accountId,
-    ...(filter && { filter }),
-    limit: input.limit,
-    position: input.position,
-    calculateTotal: true,
-    sort: [{ property: "sortOrder", isAscending: true }],
-  });
-  const [getResult] = await connection.client.api.Mailbox.get({
-    accountId: connection.accountId,
-    ids: queryResult.ids,
-  });
+  const filter = input.parentId ? { parentId: input.parentId } : undefined;
+  const queryResult = await request(connection, (api) =>
+    api.Mailbox.query({
+      accountId: connection.accountId,
+      ...(filter && { filter }),
+      limit: input.limit,
+      position: input.position,
+      calculateTotal: true,
+      sort: [{ property: "sortOrder", isAscending: true }],
+    }));
+  const getResult = await request(connection, (api) =>
+    api.Mailbox.get({
+      accountId: connection.accountId,
+      ids: queryResult.ids,
+    }));
 
   return {
     mailboxes: getResult.list,
@@ -519,17 +568,18 @@ export async function getEmails(
 ): Promise<GetEmailsResult> {
   const properties = input.properties ? [...input.properties] : undefined;
   const wantsBody = !properties || properties.includes("bodyValues");
-  const [result] = await connection.client.api.Email.get(
-    {
-      accountId: connection.accountId,
-      ids: [...input.ids],
-      ...(properties && { properties }),
-      fetchTextBodyValues: wantsBody &&
-        (!properties || properties.includes("textBody")),
-      fetchHTMLBodyValues: wantsBody &&
-        (!properties || properties.includes("htmlBody")),
-    } satisfies GetEmailArguments,
-  );
+  const result = await request(connection, (api) =>
+    api.Email.get(
+      {
+        accountId: connection.accountId,
+        ids: [...input.ids],
+        ...(properties && { properties }),
+        fetchTextBodyValues: wantsBody &&
+          (!properties || properties.includes("textBody")),
+        fetchHTMLBodyValues: wantsBody &&
+          (!properties || properties.includes("htmlBody")),
+      },
+    ));
 
   return {
     emails: result.list as readonly Email[],
@@ -549,10 +599,11 @@ export async function getThreads(
   connection: JmapConnection,
   input: GetThreadsInput,
 ): Promise<GetThreadsResult> {
-  const [result] = await connection.client.api.Thread.get({
-    accountId: connection.accountId,
-    ids: [...input.ids],
-  });
+  const result = await request(connection, (api) =>
+    api.Thread.get({
+      accountId: connection.accountId,
+      ids: [...input.ids],
+    }));
 
   return { threads: result.list, notFound: result.notFound };
 }
@@ -568,11 +619,12 @@ export async function getEmailChanges(
   connection: JmapConnection,
   input: GetEmailChangesInput,
 ): Promise<GetEmailChangesResult> {
-  const [changes] = await connection.client.api.Email.changes({
-    accountId: connection.accountId,
-    sinceState: input.sinceState,
-    ...(input.maxChanges !== undefined && { maxChanges: input.maxChanges }),
-  });
+  const changes = await request(connection, (api) =>
+    api.Email.changes({
+      accountId: connection.accountId,
+      sinceState: input.sinceState,
+      ...(input.maxChanges !== undefined && { maxChanges: input.maxChanges }),
+    }));
   const changedIds = [...changes.created, ...changes.updated];
   const fetched = input.fetchEmails && changedIds.length > 0
     ? await getEmails(connection, {
@@ -603,13 +655,14 @@ export async function getSearchUpdates(
   connection: JmapConnection,
   input: GetSearchUpdatesInput,
 ): Promise<GetSearchUpdatesResult> {
-  const [result] = await connection.client.api.Email.queryChanges({
-    accountId: connection.accountId,
-    sinceQueryState: input.sinceQueryState,
-    ...(input.filter && { filter: input.filter }),
-    sort: [{ property: "receivedAt", isAscending: false }],
-    ...(input.maxChanges !== undefined && { maxChanges: input.maxChanges }),
-  });
+  const result = await request(connection, (api) =>
+    api.Email.queryChanges({
+      accountId: connection.accountId,
+      sinceQueryState: input.sinceQueryState,
+      ...(input.filter && { filter: input.filter }),
+      sort: [{ property: "receivedAt", isAscending: false }],
+      ...(input.maxChanges !== undefined && { maxChanges: input.maxChanges }),
+    }));
 
   return {
     oldQueryState: result.oldQueryState,
@@ -622,6 +675,26 @@ export async function getSearchUpdates(
 
 const escapeJsonPointerSegment = (segment: string): string =>
   segment.replaceAll("~", "~0").replaceAll("/", "~1");
+
+type EmailUpdate = NonNullable<
+  NonNullable<Parameters<JmapApi["Email"]["set"]>[0]>["update"]
+>;
+
+const updateEmails = async (
+  connection: JmapConnection,
+  update: EmailUpdate,
+): Promise<UpdateEmailsResult> => {
+  const result = await request(connection, (api) =>
+    api.Email.set({
+      accountId: connection.accountId,
+      update,
+    }));
+
+  return {
+    updated: result.updated as UpdateEmailsResult["updated"],
+    notUpdated: result.notUpdated as UpdateEmailsResult["notUpdated"],
+  };
+};
 
 /**
  * Updates read and flagged keywords without replacing unrelated keywords.
@@ -640,24 +713,16 @@ export async function markEmails(
 
   const patch = {
     ...(input.seen !== undefined && {
-      "keywords/$seen": input.seen ? true : null,
+      "keywords/$seen": input.seen ? true as const : null,
     }),
     ...(input.flagged !== undefined && {
-      "keywords/$flagged": input.flagged ? true : null,
+      "keywords/$flagged": input.flagged ? true as const : null,
     }),
   };
   const update = Object.fromEntries(
     input.ids.map((id) => [id, patch]),
   );
-  const [result] = await connection.client.api.Email.set({
-    accountId: connection.accountId,
-    update,
-  });
-
-  return {
-    updated: result.updated as UpdateEmailsResult["updated"],
-    notUpdated: result.notUpdated,
-  };
+  return await updateEmails(connection, update);
 }
 
 /**
@@ -672,17 +737,11 @@ export async function moveEmails(
   input: MoveEmailsInput,
 ): Promise<UpdateEmailsResult> {
   const update = Object.fromEntries(
-    input.ids.map((id) => [id, { mailboxIds: { [input.mailboxId]: true } }]),
+    input.ids.map((
+      id,
+    ) => [id, { mailboxIds: { [input.mailboxId]: true as const } }]),
   );
-  const [result] = await connection.client.api.Email.set({
-    accountId: connection.accountId,
-    update,
-  });
-
-  return {
-    updated: result.updated as UpdateEmailsResult["updated"],
-    notUpdated: result.notUpdated,
-  };
+  return await updateEmails(connection, update);
 }
 
 /**
@@ -708,11 +767,11 @@ export async function patchEmailMailboxes(
     throw new Error(`Mailbox cannot be both added and removed: ${conflict}`);
   }
 
-  const patch = {
+  const patch: Record<`mailboxIds/${string}`, true | null> = {
     ...Object.fromEntries(
       input.addMailboxIds.map((id) => [
         `mailboxIds/${escapeJsonPointerSegment(id)}`,
-        true,
+        true as const,
       ]),
     ),
     ...Object.fromEntries(
@@ -725,15 +784,7 @@ export async function patchEmailMailboxes(
   const update = Object.fromEntries(
     input.ids.map((id) => [id, patch]),
   );
-  const [result] = await connection.client.api.Email.set({
-    accountId: connection.accountId,
-    update,
-  });
-
-  return {
-    updated: result.updated as UpdateEmailsResult["updated"],
-    notUpdated: result.notUpdated,
-  };
+  return await updateEmails(connection, update);
 }
 
 /**
@@ -747,68 +798,191 @@ export async function deleteEmails(
   connection: JmapConnection,
   input: DeleteEmailsInput,
 ): Promise<DeleteEmailsResult> {
-  const [result] = await connection.client.api.Email.set({
-    accountId: connection.accountId,
-    destroy: [...input.ids],
-  });
+  const result = await request(connection, (api) =>
+    api.Email.set({
+      accountId: connection.accountId,
+      destroy: [...input.ids],
+    }));
 
-  return { destroyed: result.destroyed, notDestroyed: result.notDestroyed };
+  return {
+    destroyed: result.destroyed as DeleteEmailsResult["destroyed"],
+    notDestroyed: result.notDestroyed as DeleteEmailsResult["notDestroyed"],
+  };
 }
 
-const createBodyValues = (
+const createBodyValue = (value: string) => ({
+  value,
+  isTruncated: false as const,
+  isEncodingProblem: false as const,
+});
+
+// Each body names its own value by part ID, as RFC 8621 section 4.6 requires.
+const createBody = (
   textBody: string | undefined,
   htmlBody: string | undefined,
-) => ({
+): Pick<WritableEmail, "textBody" | "htmlBody" | "bodyValues"> => ({
   ...(textBody && {
-    text: {
-      value: textBody,
-      isTruncated: false,
-      isEncodingProblem: false,
-    },
+    textBody: [{ partId: "text", type: "text/plain" }],
   }),
   ...(htmlBody && {
-    html: {
-      value: htmlBody,
-      isTruncated: false,
-      isEncodingProblem: false,
-    },
+    htmlBody: [{ partId: "html", type: "text/html" }],
+  }),
+  bodyValues: {
+    ...(textBody && { text: createBodyValue(textBody) }),
+    ...(htmlBody && { html: createBodyValue(htmlBody) }),
+  },
+});
+
+// An identity for any address at a domain, which is not itself an address.
+const isWildcard = (identity: { readonly email: string }): boolean =>
+  identity.email.startsWith("*@");
+
+// Without a requested identity, the first one with its own address is used.
+const getIdentity = async (
+  connection: JmapConnection,
+  identityId: string | undefined,
+) => {
+  const result = await request(
+    connection,
+    (api) => api.Identity.get({ accountId: connection.accountId, ids: null }),
+  );
+  const identity = identityId
+    ? result.list.find((candidate) => candidate.id === identityId)
+    : result.list.find((candidate) => !isWildcard(candidate));
+  if (!identity) {
+    throw new Error(
+      identityId
+        ? `Identity not found: ${identityId}`
+        : result.list.length > 0
+        ? "No sending identity is available: wildcard addresses cannot be used as From"
+        : "No sending identity is available",
+    );
+  }
+  if (isWildcard(identity)) {
+    throw new Error(
+      "The requested identity is a wildcard address and cannot be used as From",
+    );
+  }
+  return identity;
+};
+
+const getSubmissionMailboxes = async (connection: JmapConnection) => {
+  const result = await request(connection, (api) =>
+    api.Mailbox.get({
+      accountId: connection.accountId,
+      ids: null,
+      properties: ["id", "role"],
+    }));
+  const idOf = (role: string) =>
+    result.list.find((mailbox) => mailbox.role === role)?.id;
+  const draftsId = idOf("drafts");
+  if (!draftsId) throw new Error("No mailbox with the drafts role");
+  return { draftsId, sentId: idOf("sent") };
+};
+
+// What is applied to the draft once the server has accepted the submission.
+const sentPatch = (draftsId: string, sentId: string | undefined) => ({
+  "keywords/$draft": null,
+  ...(sentId && {
+    [`mailboxIds/${escapeJsonPointerSegment(draftsId)}`]: null,
+    [`mailboxIds/${escapeJsonPointerSegment(sentId)}`]: true,
   }),
 });
+
+const SENT_WARNING =
+  "The message was sent, but it may still be in Drafts. Do not send it again.";
+
+// Kept separate from the submission so that a failure can be reported. The
+// message has gone by now, so this never throws.
+const fileSentEmail = async (
+  connection: JmapConnection,
+  emailId: string,
+  patch: ReturnType<typeof sentPatch>,
+): Promise<string | undefined> => {
+  try {
+    const result = await request(connection, (api) =>
+      api.Email.set({
+        accountId: connection.accountId,
+        update: { [emailId]: patch },
+      }));
+    // Only this email was updated, and its key may be redacted.
+    return Object.keys(result.notUpdated ?? {}).length > 0
+      ? SENT_WARNING
+      : undefined;
+  } catch {
+    return SENT_WARNING;
+  }
+};
+
+// The parts of a draft that sending and replying fill in differently.
+type DraftContent = Pick<
+  WritableEmail,
+  | "subject"
+  | "to"
+  | "cc"
+  | "bcc"
+  | "inReplyTo"
+  | "references"
+  | "textBody"
+  | "htmlBody"
+  | "bodyValues"
+>;
 
 async function submitDraft(
   connection: JmapConnection,
   creationId: string,
-  submissionCreationId: string,
-  emailData: EmailCreate,
+  compose: (sender: string) => DraftContent,
   identityId: string | undefined,
 ): Promise<SendEmailResult> {
-  const [emailResult] = await connection.client.api.Email.set({
-    accountId: connection.accountId,
-    create: { [creationId]: emailData },
-  });
+  const identity = await getIdentity(connection, identityId);
+  const { draftsId, sentId } = await getSubmissionMailboxes(connection);
+  const emailResult = await request(connection, (api) =>
+    api.Email.set({
+      accountId: connection.accountId,
+      create: {
+        [creationId]: {
+          ...compose(identity.email),
+          mailboxIds: { [draftsId]: true },
+          keywords: { "$draft": true },
+          attachments: [],
+          from: [{ name: identity.name || null, email: identity.email }],
+        },
+      },
+    }));
   const created = emailResult.created?.[creationId];
   if (!created) throw new Error("Failed to create email draft");
 
-  const [submissionResult] = await connection.client.api.EmailSubmission.set({
-    accountId: connection.accountId,
-    create: {
-      [submissionCreationId]: {
-        emailId: created.id,
-        ...(identityId !== undefined && { identityId }),
-      },
-    },
-  });
-  const submission = submissionResult.created?.[submissionCreationId];
+  const submissionResult = await request(
+    connection,
+    (api) =>
+      api.EmailSubmission.set({
+        accountId: connection.accountId,
+        create: {
+          submission1: {
+            emailId: created.id,
+            identityId: identity.id,
+          },
+        },
+      }),
+  );
+  const submission = submissionResult.created?.submission1;
+
+  const warning = submission &&
+    await fileSentEmail(connection, created.id, sentPatch(draftsId, sentId));
 
   return {
     emailId: created.id,
     submissionId: submission?.id,
     sent: !!submission,
+    ...(warning && { warning }),
   };
 }
 
 /**
- * Creates and submits a new email.
+ * Creates and submits a new email. It is sent from the requested identity, or
+ * from the first one that is not a wildcard address, and needs a mailbox with the
+ * drafts role. Once submitted, it moves to the sent mailbox when there is one;
+ * if that fails, the result carries a `warning`.
  *
  * @param connection Authenticated JMAP connection.
  * @param input Message recipients and content.
@@ -825,23 +999,53 @@ export function sendEmail(
   return submitDraft(
     connection,
     "draft1",
-    "submission1",
-    {
+    () => ({
       subject: input.subject,
-      ...(input.identityId && { from: [{ email: input.identityId }] }),
-      to: [...input.to],
-      ...(input.cc && { cc: [...input.cc] }),
-      ...(input.bcc && { bcc: [...input.bcc] }),
-      keywords: { "$draft": true },
-      bodyValues: createBodyValues(input.textBody, input.htmlBody),
-      attachments: [],
-    },
+      to: [...input.to] as EmailAddress[],
+      ...(input.cc && { cc: [...input.cc] as EmailAddress[] }),
+      ...(input.bcc && { bcc: [...input.bcc] as EmailAddress[] }),
+      ...createBody(input.textBody, input.htmlBody),
+    }),
     input.identityId,
   );
 }
 
+// Reply-all leaves the sender out, but never leaves To empty by doing so: a
+// reply to your own message goes to its original recipients, and failing that
+// the plain reply address stands.
+const replyRecipients = (
+  original: Pick<Email, "from" | "to" | "cc" | "replyTo">,
+  sender: string,
+  replyAll: boolean,
+) => {
+  const plain = original.replyTo?.length
+    ? original.replyTo
+    : original.from ?? [];
+  if (!replyAll) return { to: plain, cc: [] };
+
+  const own = sender.toLowerCase();
+  const isOwn = ({ email }: EmailAddress) => email.toLowerCase() === own;
+  const others = (addresses: readonly EmailAddress[]) =>
+    addresses.filter((address) => !isOwn(address));
+
+  const direct = others(plain);
+  const kept = direct.length > 0 || !original.from?.some(isOwn)
+    ? direct
+    : others(original.to ?? []);
+  const to = kept.length > 0 ? kept : plain;
+  const inTo = new Set(to.map(({ email }) => email.toLowerCase()));
+
+  return {
+    to,
+    cc: others([...(original.to ?? []), ...(original.cc ?? [])]).filter((
+      { email },
+    ) => !inTo.has(email.toLowerCase())),
+  };
+};
+
 /**
- * Creates and submits a threaded reply.
+ * Creates and submits a threaded reply, using the identity and mailboxes as
+ * `sendEmail` does.
  *
  * @param connection Authenticated JMAP connection.
  * @param input Original email, recipient behavior, and content.
@@ -855,48 +1059,51 @@ export async function replyToEmail(
     throw new Error("Either textBody or htmlBody must be provided");
   }
 
-  const [originalResult] = await connection.client.api.Email.get({
-    accountId: connection.accountId,
-    ids: [input.emailId],
-    properties: [
-      "id",
-      "subject",
-      "from",
-      "to",
-      "cc",
-      "replyTo",
-      "inReplyTo",
-      "references",
-    ],
-  });
+  const originalResult = await request(connection, (api) =>
+    api.Email.get({
+      accountId: connection.accountId,
+      ids: [input.emailId],
+      properties: [
+        "id",
+        "subject",
+        "from",
+        "to",
+        "cc",
+        "replyTo",
+        "messageId",
+        "inReplyTo",
+        "references",
+      ],
+    }));
   const original = originalResult.list[0];
   if (!original) throw new Error("Original email not found");
 
-  const to = original.replyTo?.length ? original.replyTo : original.from ?? [];
-  const cc = input.replyAll
-    ? [...(original.to ?? []), ...(original.cc ?? [])]
-    : [];
+  const originalSubject = original.subject ?? "";
   const subject = input.subject ??
-    (original.subject?.startsWith("Re: ")
-      ? original.subject
-      : `Re: ${original.subject}`);
+    (/^re:/i.test(originalSubject)
+      ? originalSubject
+      : `Re: ${originalSubject}`);
+  // RFC 5322 section 3.6.4: a lone In-Reply-To stands in for missing References.
+  const ancestors = original.references?.length
+    ? original.references
+    : original.inReplyTo?.length === 1
+    ? original.inReplyTo
+    : [];
+  const threading = original.messageId?.length
+    ? {
+      inReplyTo: original.messageId,
+      references: [...ancestors, ...original.messageId],
+    }
+    : {};
   const result = await submitDraft(
     connection,
     "reply1",
-    "submission1",
-    {
+    (sender) => ({
       subject,
-      ...(input.identityId && { from: [{ email: input.identityId }] }),
-      to,
-      cc,
-      keywords: { "$draft": true },
-      attachments: [],
-      inReplyTo: [original.id],
-      references: original.references
-        ? [...original.references, original.id]
-        : [original.id],
-      bodyValues: createBodyValues(input.textBody, input.htmlBody),
-    },
+      ...replyRecipients(original, sender, input.replyAll),
+      ...threading,
+      ...createBody(input.textBody, input.htmlBody),
+    }),
     input.identityId,
   );
 

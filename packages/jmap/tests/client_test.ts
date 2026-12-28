@@ -11,42 +11,52 @@ import {
 
 const createConnection = (
   overrides: Record<string, unknown> = {},
-): JmapConnection => ({
-  accountId: "account-1",
-  isReadOnly: false,
-  capabilities: {},
-  client: {
-    api: {
-      Email: {
-        query: overrides.emailQuery ?? (() =>
-          Promise.resolve([{
-            ids: ["email-1"],
-            total: 3,
-            position: 1,
-            queryState: "query-state",
-            canCalculateChanges: true,
-          }])),
-        get: overrides.emailGet ?? (() =>
-          Promise.resolve([{
-            list: [{ id: "email-1" }],
-            notFound: [],
-            state: "email-state",
-          }])),
-        set: overrides.emailSet ?? (() =>
-          Promise.resolve([{
-            updated: { "email-1": null },
-            notUpdated: null,
-          }])),
-      },
-      EmailSubmission: {
-        set: overrides.submissionSet ?? (() =>
-          Promise.resolve([{
-            created: { submission1: { id: "submission-1" } },
-          }])),
-      },
+): JmapConnection => {
+  const api = {
+    Email: {
+      query: overrides.emailQuery ?? (() =>
+        Promise.resolve({
+          ids: ["email-1"],
+          total: 3,
+          position: 1,
+          queryState: "query-state",
+          canCalculateChanges: true,
+        })),
+      get: overrides.emailGet ?? (() =>
+        Promise.resolve({
+          list: [{ id: "email-1" }],
+          notFound: [],
+          state: "email-state",
+        })),
+      set: overrides.emailSet ?? (() =>
+        Promise.resolve({
+          updated: { "email-1": null },
+          notUpdated: null,
+        })),
     },
-  },
-} as unknown as JmapConnection);
+    Identity: {
+      get: () =>
+        Promise.resolve({
+          list: [{ id: "identity-1", name: "Me", email: "me@example.test" }],
+        }),
+    },
+    Mailbox: {
+      get: () => Promise.resolve({ list: [{ id: "drafts", role: "drafts" }] }),
+    },
+    EmailSubmission: {
+      set: overrides.submissionSet ?? (() =>
+        Promise.resolve({
+          created: { submission1: { id: "submission-1" } },
+        })),
+    },
+  };
+  return {
+    accountId: "account-1",
+    isReadOnly: false,
+    capabilities: {},
+    client: { api, isolated: <R>(fn: (a: typeof api) => R) => fn(api) },
+  } as unknown as JmapConnection;
+};
 
 Deno.test("searchEmails returns stable pagination metadata", async () => {
   const result = await searchEmails(createConnection(), {
@@ -71,11 +81,11 @@ Deno.test("getEmails requests only selected body values", async () => {
   const connection = createConnection({
     emailGet: (args: unknown) => {
       captured = args;
-      return Promise.resolve([{
+      return Promise.resolve({
         list: [{ id: "email-1" }],
         notFound: [],
         state: "email-state",
-      }]);
+      });
     },
   });
 
@@ -98,10 +108,10 @@ Deno.test("markEmails patches keywords without replacing the keyword set", async
   const connection = createConnection({
     emailSet: (args: unknown) => {
       captured = args;
-      return Promise.resolve([{
+      return Promise.resolve({
         updated: { "email-1": null },
         notUpdated: null,
-      }]);
+      });
     },
   });
 
@@ -127,10 +137,10 @@ Deno.test("patchEmailMailboxes escapes mailbox IDs and rejects conflicts", async
   const connection = createConnection({
     emailSet: (args: unknown) => {
       captured = args;
-      return Promise.resolve([{
+      return Promise.resolve({
         updated: { "email-1": null },
         notUpdated: null,
-      }]);
+      });
     },
   });
 
@@ -167,15 +177,15 @@ Deno.test("sendEmail creates and submits a draft", async () => {
   const connection = createConnection({
     emailSet: (args: unknown) => {
       calls.push(args);
-      return Promise.resolve([{
+      return Promise.resolve({
         created: { draft1: { id: "draft-email" } },
-      }]);
+      });
     },
     submissionSet: (args: unknown) => {
       calls.push(args);
-      return Promise.resolve([{
+      return Promise.resolve({
         created: { submission1: { id: "submission-1" } },
-      }]);
+      });
     },
   });
 
@@ -194,30 +204,31 @@ Deno.test("sendEmail creates and submits a draft", async () => {
     submissionId: "submission-1",
     sent: true,
   });
-  assertEquals(calls.length, 2);
+  assertEquals(calls.length, 3);
 });
 
 Deno.test("replyToEmail uses reply headers and reply-all recipients", async () => {
   let createdEmail: unknown;
   const connection = createConnection({
     emailGet: () =>
-      Promise.resolve([{
+      Promise.resolve({
         list: [{
           id: "original-id",
           subject: "Question",
           from: [{ email: "sender@example.test" }],
           to: [{ email: "me@example.test" }],
           cc: [{ email: "other@example.test" }],
-          references: ["earlier-id"],
+          messageId: ["original@example.test"],
+          references: ["earlier@example.test"],
         }],
         notFound: [],
         state: "email-state",
-      }]),
+      }),
     emailSet: (args: unknown) => {
-      createdEmail = args;
-      return Promise.resolve([{
+      createdEmail ??= args;
+      return Promise.resolve({
         created: { reply1: { id: "reply-email" } },
-      }]);
+      });
     },
   });
 
@@ -235,16 +246,18 @@ Deno.test("replyToEmail uses reply headers and reply-all recipients", async () =
     accountId: "account-1",
     create: {
       reply1: {
+        mailboxIds: { drafts: true },
+        from: [{ name: "Me", email: "me@example.test" }],
         subject: "Re: Question",
         to: [{ email: "sender@example.test" }],
         cc: [
-          { email: "me@example.test" },
           { email: "other@example.test" },
         ],
         keywords: { "$draft": true },
         attachments: [],
-        inReplyTo: ["original-id"],
-        references: ["earlier-id", "original-id"],
+        inReplyTo: ["original@example.test"],
+        references: ["earlier@example.test", "original@example.test"],
+        textBody: [{ partId: "text", type: "text/plain" }],
         bodyValues: {
           text: {
             value: "Reply",

@@ -12,12 +12,26 @@ export interface FakeServerOptions {
   readonly authorization: string;
   /** Response for any other Authorization header. */
   readonly unauthorized?: (() => Response) | undefined;
+  /** Replaces the default response to an authorized API request. */
+  readonly api?: ((methodCalls: MethodCall[]) => Response) | undefined;
+  /**
+   * Replaces the session sent to an authorized request. A `Response` is sent as
+   * it is, and any other value as JSON.
+   */
+  readonly session?: ((origin: string) => unknown) | undefined;
 }
+
+export type MethodCall = [string, Record<string, unknown>, string];
 
 const MAIL = "urn:ietf:params:jmap:mail";
 
-export const fakeSession = (apiUrl: string) => ({
+export const fakeSession = (
+  apiUrl: string,
+  blobOrigin = "https://mail.example.test",
+) => ({
   apiUrl,
+  uploadUrl: `${blobOrigin}/upload/{accountId}`,
+  downloadUrl: `${blobOrigin}/download/{accountId}/{blobId}/{name}?type={type}`,
   capabilities: { "urn:ietf:params:jmap:core": {}, [MAIL]: {} },
   accounts: {
     "account-1": { isReadOnly: false, accountCapabilities: { [MAIL]: {} } },
@@ -38,15 +52,21 @@ export const startFakeServer = (options: FakeServerOptions) => {
         path: pathname,
         authorization,
       });
-      const body = request.method === "POST"
-        ? await request.json() as { methodCalls: [string, unknown, string][] }
+      const body = request.method === "POST" && pathname === "/api"
+        ? await request.json() as { methodCalls: MethodCall[] }
         : undefined;
 
       if (authorization !== options.authorization) {
         return options.unauthorized?.() ??
           new Response(null, { status: 401 });
       }
+      if (
+        pathname.startsWith("/upload/") || pathname.startsWith("/download/")
+      ) {
+        return new Response(authorization, { status: 500 });
+      }
       if (body !== undefined) {
+        if (options.api) return options.api(body.methodCalls);
         const [method, , callId] = body.methodCalls[0]!;
         const result = { ids: [], list: [], position: 0, total: 0 };
         return Response.json({
@@ -54,7 +74,10 @@ export const startFakeServer = (options: FakeServerOptions) => {
           sessionState: "state",
         });
       }
-      return Response.json(fakeSession(`${origin}/api`));
+      const session = options.session
+        ? options.session(origin)
+        : fakeSession(`${origin}/api`, origin);
+      return session instanceof Response ? session : Response.json(session);
     },
   );
 

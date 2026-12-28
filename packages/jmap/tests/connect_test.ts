@@ -3,6 +3,7 @@ import {
   connectJmap,
   type ConnectJmapInput,
   getMailboxes,
+  type JmapConnection,
   type JmapConnectionConfig,
 } from "../mod.ts";
 import { fakeSession, startFakeServer } from "./fake_server.ts";
@@ -189,25 +190,31 @@ for (const [name, credentials, message] of rejected) {
   });
 }
 
-// Serves a session for an https URL without needing a certificate.
-const withSessionApiUrl = async (
-  apiUrl: string,
-  run: (requested: string[]) => Promise<void>,
+// Answers in place of fetch for an https session, recording each request.
+// `fetch` sets a response's url to the one it ended on, after any redirect.
+const withResponses = async (
+  respond: (request: Request) => Response,
+  run: (sent: Request[]) => Promise<void>,
 ) => {
   const original = globalThis.fetch;
-  const requested: string[] = [];
-  globalThis.fetch = (input, init) => {
-    const url = String(input);
-    if (url.startsWith("data:")) return original(input, init);
-    requested.push(url);
-    return Promise.resolve(Response.json(fakeSession(apiUrl)));
+  const sent: Request[] = [];
+  globalThis.fetch = (input) => {
+    const request = input as Request;
+    sent.push(request);
+    return Promise.resolve(respond(request));
   };
   try {
-    await run(requested);
+    await run(sent);
   } finally {
     globalThis.fetch = original;
   }
 };
+
+type Run = (sent: Request[]) => Promise<void>;
+
+// Serves a session for an https URL without needing a certificate.
+const withSessionApiUrl = (apiUrl: string, run: Run) =>
+  withResponses(() => Response.json(fakeSession(apiUrl)), run);
 
 const SECURE_URL = "https://mail.example.test/.well-known/jmap";
 
@@ -215,13 +222,13 @@ for (const { mode, config } of modes) {
   Deno.test(`${mode} mode refuses an http apiUrl from an https session`, async () => {
     await withSessionApiUrl(
       "http://mail.example.test/api",
-      async (requested) => {
+      async (sent) => {
         await assertRejects(
           () => connectJmap(config(SECURE_URL)),
           Error,
           "names an http apiUrl",
         );
-        assertEquals(requested, [SECURE_URL]);
+        assertEquals(sent.map((r) => r.url), [SECURE_URL]);
       },
     );
   });
@@ -262,25 +269,25 @@ const badUrls: ReadonlyArray<[string, string, string]> = [
 for (const { mode, config } of modes) {
   for (const [name, url, message] of badUrls) {
     Deno.test(`${mode} mode rejects a session URL with ${name} before any request`, async () => {
-      await withSessionApiUrl("/api", async (requested) => {
+      await withSessionApiUrl("/api", async (sent) => {
         const error = await assertRejects(
           () => connectJmap(config(url)),
           Error,
         );
         assertEquals(error.message, message);
-        assertEquals(requested, []);
+        assertEquals(sent, []);
       });
     });
   }
 
   Deno.test(`${mode} mode rejects an unparsable apiUrl without quoting it`, async () => {
-    await withSessionApiUrl("http://[dummy-bad", async (requested) => {
+    await withSessionApiUrl("http://[dummy-bad", async (sent) => {
       const error = await assertRejects(
         () => connectJmap(config(SECURE_URL)),
         Error,
       );
       assertEquals(error.message, "JMAP session names an invalid apiUrl");
-      assertEquals(requested, [SECURE_URL]);
+      assertEquals(sent.map((r) => r.url), [SECURE_URL]);
     });
   });
 }
@@ -307,4 +314,289 @@ Deno.test("bearer config code keeps compiling and mixing does not", () => {
     // @ts-expect-error A call holds one kind of credential.
     connectJmap({ ...config, password: "dummy-pass" });
   };
+});
+
+for (const { mode, config, header } of modes) {
+  Deno.test(`${mode} mode calls a relative apiUrl on the session's server`, async () => {
+    await using server = startFakeServer({
+      authorization: header,
+      session: () => fakeSession("/api"),
+    });
+
+    const connection = await connectJmap(config(server.sessionUrl));
+    await connection.client.api.Mailbox.get({
+      accountId: connection.accountId,
+      ids: null,
+    });
+
+    assertEquals(server.requests.slice(1), [
+      { method: "POST", path: "/api", authorization: header },
+    ]);
+  });
+}
+
+// Answers every request, so that anything sent over https or http is recorded.
+const withBlobSession = (blobOrigin: string, run: Run) =>
+  withResponses(
+    () =>
+      Response.json(
+        fakeSession("https://mail.example.test/api", blobOrigin),
+      ),
+    run,
+  );
+
+const useBlobs = ({ client }: JmapConnection) => [
+  () => client.blob.upload("x", { accountId: "account-1" }),
+  () =>
+    client.blob.download({
+      accountId: "account-1",
+      blobId: "b",
+      name: "n",
+      type: "text/plain",
+    }),
+];
+
+for (const { mode, config, header } of modes) {
+  Deno.test(`${mode} mode sends nothing to http blob URLs from an https session`, async () => {
+    await withBlobSession("http://mail.example.test", async (sent) => {
+      const connection = await connectJmap(config(SECURE_URL));
+
+      for (const run of useBlobs(connection)) {
+        await assertRejects(run, Error, "without TLS");
+      }
+
+      assertEquals(sent.map((r) => r.url), [SECURE_URL]);
+    });
+  });
+
+  Deno.test(`${mode} mode sends blobs to another https origin`, async () => {
+    await withBlobSession("https://blobs.example.test", async (sent) => {
+      const connection = await connectJmap(config(SECURE_URL));
+
+      for (const run of useBlobs(connection)) await run();
+
+      assertEquals(
+        sent.slice(1).map((r) => [
+          new URL(r.url).origin,
+          r.headers.get("authorization"),
+        ]),
+        [
+          ["https://blobs.example.test", header],
+          ["https://blobs.example.test", header],
+        ],
+      );
+    });
+  });
+}
+
+const OTHER_API = "https://api.example.test/api";
+
+for (const { mode, config, header } of modes) {
+  Deno.test(`${mode} mode refuses an apiUrl on another origin`, async () => {
+    for (
+      const [apiUrl, allowedApiOrigin] of [
+        [OTHER_API, undefined],
+        [OTHER_API, "https://other.example.test"],
+        [OTHER_API, "http://api.example.test"],
+        ["https://mail.example.test:8443/api", undefined],
+      ] as const
+    ) {
+      await withSessionApiUrl(apiUrl, async (sent) => {
+        const error = await assertRejects(
+          () => connectJmap({ ...config(SECURE_URL), allowedApiOrigin }),
+          Error,
+        );
+        assertEquals(
+          error.message,
+          `JMAP session names an apiUrl at ${
+            new URL(apiUrl).origin
+          }, which is not the session URL's origin; to allow it, set allowedApiOrigin to that origin`,
+        );
+        assertEquals(sent.map((r) => r.url), [SECURE_URL]);
+      });
+    }
+  });
+
+  Deno.test(`${mode} mode calls an allowed apiUrl origin`, async () => {
+    for (
+      const allowedApiOrigin of [
+        "https://api.example.test",
+        "https://API.example.test:443/",
+      ]
+    ) {
+      await using other = startFakeServer({ authorization: header });
+      const origin = new URL(other.sessionUrl).origin;
+      await using server = startFakeServer({
+        authorization: header,
+        session: () => fakeSession(`${origin}/api`),
+      });
+      await withSessionApiUrl(OTHER_API, async () => {
+        await connectJmap({ ...config(SECURE_URL), allowedApiOrigin });
+      });
+
+      const connection = await connectJmap({
+        ...config(server.sessionUrl),
+        allowedApiOrigin: origin,
+      });
+      await connection.client.api.Mailbox.get({
+        accountId: connection.accountId,
+        ids: null,
+      });
+
+      assertEquals(other.requests, [
+        { method: "POST", path: "/api", authorization: header },
+      ]);
+    }
+  });
+
+  Deno.test(`${mode} mode refuses http from https even when allowed`, async () => {
+    await withSessionApiUrl("http://api.example.test/api", async () => {
+      await assertRejects(
+        () =>
+          connectJmap({
+            ...config(SECURE_URL),
+            allowedApiOrigin: "http://api.example.test",
+          }),
+        Error,
+        "names an http apiUrl",
+      );
+    });
+  });
+
+  Deno.test(`${mode} mode rejects a bad allowedApiOrigin before any request`, async () => {
+    for (
+      const allowedApiOrigin of [
+        "",
+        "dummy-value",
+        "api.example.test",
+        "ftp://api.example.test",
+        "https://dummy-user@api.example.test",
+        "https://dummy-user:dummy-pass@api.example.test",
+        "https://api.example.test/dummy",
+        "https://api.example.test?dummy",
+        "https://api.example.test?",
+        "https://api.example.test#dummy",
+        "https://api.example.test#",
+      ]
+    ) {
+      await withSessionApiUrl("/api", async (sent) => {
+        const error = await assertRejects(
+          () => connectJmap({ ...config(SECURE_URL), allowedApiOrigin }),
+          Error,
+        );
+        assertEquals(
+          error.message,
+          "JMAP allowedApiOrigin must be one http or https origin, such as https://api.example.com",
+          allowedApiOrigin,
+        );
+        assertEquals(sent, []);
+      });
+    }
+  });
+}
+
+const endedOn = (url: string, response: Response): Response =>
+  Object.defineProperty(response, "url", { value: url });
+
+const session = () =>
+  Response.json(
+    fakeSession("https://mail.example.test/api", "https://mail.example.test"),
+  );
+
+const redirect = (status: number) =>
+  new Response(null, {
+    status,
+    headers: { location: "http://mail.example.test/dummy-path" },
+  });
+
+const REDIRECTED = "server redirected the request";
+
+for (const { mode, config } of modes) {
+  for (const status of [301, 302, 303, 307, 308]) {
+    Deno.test(`${mode} mode does not follow a ${status} on an API call or upload`, async () => {
+      await withResponses(
+        (request) => request.method === "GET" ? session() : redirect(status),
+        async (sent) => {
+          const connection = await connectJmap(config(SECURE_URL));
+
+          for (
+            const run of [
+              () =>
+                connection.client.api.Mailbox.get({
+                  accountId: connection.accountId,
+                  ids: null,
+                }),
+              useBlobs(connection)[0]!,
+            ]
+          ) {
+            const error = await assertRejects(run, Error, REDIRECTED) as Error;
+            assert(!error.message.includes("dummy-path"));
+          }
+
+          assertEquals(sent.map((r) => [r.method, r.redirect]), [
+            ["GET", "follow"],
+            ["POST", "manual"],
+            ["POST", "manual"],
+          ]);
+        },
+      );
+    });
+  }
+
+  Deno.test(`${mode} mode refuses a session or blob redirected to http`, async () => {
+    const insecure = "http://mail.example.test/dummy-path";
+
+    await withResponses(
+      () => endedOn(insecure, session()),
+      async () => {
+        await assertRejects(
+          () => connectJmap(config(SECURE_URL)),
+          Error,
+          "redirected to an http URL",
+        );
+      },
+    );
+    await withResponses(
+      (request) =>
+        request.url === SECURE_URL
+          ? session()
+          : endedOn(insecure, new Response("dummy-blob")),
+      async () => {
+        const connection = await connectJmap(config(SECURE_URL));
+
+        await assertRejects(
+          useBlobs(connection)[1]!,
+          Error,
+          "redirected to an http URL",
+        );
+      },
+    );
+  });
+
+  Deno.test(`${mode} mode accepts a session redirected to https`, async () => {
+    await withResponses(
+      () => endedOn("https://mail.example.test/jmap/session", session()),
+      async () => {
+        const connection = await connectJmap(config(SECURE_URL));
+
+        assertEquals(connection.accountId, "account-1");
+      },
+    );
+  });
+}
+
+Deno.test("an http session keeps following redirects", async () => {
+  await withResponses(
+    (request) => request.method === "GET" ? session() : redirect(307),
+    async (sent) => {
+      const connection = await connectJmap({
+        ...bearer("http://mail.example.test/.well-known/jmap"),
+        allowedApiOrigin: "https://mail.example.test",
+      });
+
+      await assertRejects(useBlobs(connection)[0]!, Error, "HTTP status 307");
+
+      assertEquals(sent.map((r) => r.redirect), ["follow", "follow"]);
+    },
+  );
 });

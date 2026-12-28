@@ -36,6 +36,8 @@ JMAP_BEARER_TOKEN="your-bearer-token"  # API key or OAuth token
 # JMAP_USERNAME="you@example.com"
 # JMAP_PASSWORD="your-app-password"
 JMAP_ACCOUNT_ID="account-id"  # Optional, auto-detected if not provided
+# Optional: one other origin the session may name as its API URL
+# JMAP_ALLOWED_API_ORIGIN="https://api.your-jmap-server.com"
 ```
 
 ## Workspace Structure
@@ -44,6 +46,7 @@ JMAP_ACCOUNT_ID="account-id"  # Optional, auto-detected if not provided
   client library
   - `mod.ts` - Public package interface
   - `src/client.ts` - Connection setup and JMAP operations
+  - `src/safe_client.ts` - Library client wrapper and error sanitizing
   - `tests/` - Client-interface and connection tests, with a local fake server
 - `packages/jmap-mcp/` - `@wyattjoh/jmap-mcp`, the MCP adapter and executable
   - `src/mod.ts` - Environment reading, capability checks, and stdio startup
@@ -68,7 +71,11 @@ protocol operations.
   account.
 - Exported functions accept a `JmapConnection` plus typed input and return typed
   application data.
-- `jmap-jam` remains an implementation dependency of the client package.
+- `json-meta-client` remains an implementation dependency of the client package.
+  `src/safe_client.ts` wraps it: `connection.client` exposes only `api`,
+  `isolated` and `blob`, with errors sanitized.
+- The library batches calls made in one microtask, so each operation sends its
+  calls through `client.isolated`.
 - Callers never need an MCP server or transport to use JMAP operations.
 - Public exports require multi-line JSDoc.
 
@@ -99,7 +106,8 @@ tools require the JMAP submission capability and a writable account.
 - Keep the public client interface small and place protocol complexity behind
   it.
 - All external MCP inputs must be validated with Zod.
-- Use types from `jmap-jam` and `jmap-rfc-types` inside the client package.
+- Use types from `json-meta-client` and `json-meta-client/rfc-types` inside the
+  client package.
 - Use `formatError()` for MCP-facing error messages.
 - Use `console.warn()` for server status messages so stdio remains
   protocol-safe.
@@ -111,13 +119,13 @@ tools require the JMAP submission capability and a writable account.
 ## Testing
 
 Client tests exercise exported `@wyattjoh/jmap` functions through their public
-interface, with a structural fake connection for operations and local
-`Deno.serve` servers (`tests/fake_server.ts`) for connecting. MCP tests use
-`InMemoryTransport` and verify tool contracts independently of transport I/O.
-`startup_test.ts` runs the server as a subprocess against a local server, which
-needs `--allow-run=deno` (set in `deno task test`). Add behavior tests at the
-client seam first, then adapter tests for schemas, registration, or
-serialization.
+interface, with a structural fake connection or local `Deno.serve` servers for
+operations (`tests/submission_server.ts` for sending) and `tests/fake_server.ts`
+for connecting. MCP tests use `InMemoryTransport` and verify tool contracts
+independently of transport I/O. `startup_test.ts` runs the server as a
+subprocess against a local server, which needs `--allow-run=deno` (set in
+`deno task test`). Add behavior tests at the client seam first, then adapter
+tests for schemas, registration, or serialization.
 
 ## JMAP Considerations
 
@@ -134,8 +142,23 @@ serialization.
 - Credentials come from environment variables and are never logged. Error
   messages name variables, never their values.
 - A connection holds one kind of credential and sends it only in its own scheme.
-  `JamClient` always sends a bearer header from its constructor, so never give
-  it a password.
-- Do not expose credentials in MCP responses.
+- The API URL must be on the session URL's origin unless `allowedApiOrigin`
+  names it. From an https session, the credential and request bodies never go
+  over http, a request other than GET is never redirected, and a response ending
+  on http is refused. Upload and download URLs on another https origin do
+  receive the credential.
+- Network and client errors hold only the origin of any URL.
+- No error that leaves `@wyattjoh/jmap` may hold a request, a response or the
+  credential. Library errors hold the request, so never rethrow one or keep it
+  as a `cause`.
+- Do not expose credentials in MCP responses. Of a server's response body,
+  errors hold only the type, detail and limit of problem details and JMAP
+  method-error objects, both of which reach tool output, redacted.
+- No request is made to a URL holding a username or password (a redirect's
+  `Location` is not checked). Server-supplied IDs stay out of our messages.
+- Redaction (`src/safe_client.ts`) also covers the rejected entries of `set`
+  responses. It finds exact copies and encoded or re-cased forms, not truncated
+  or otherwise transformed ones; do not promise more. Mail content is not
+  redacted.
 - Preserve capability and read-only checks before registering mutation tools.
 - Validate external input before passing it to the client package.

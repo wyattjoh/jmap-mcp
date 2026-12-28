@@ -1,7 +1,6 @@
 .git
 .github
 .vscode
-.repositories
 *.md
 !README.md
 LICENSE

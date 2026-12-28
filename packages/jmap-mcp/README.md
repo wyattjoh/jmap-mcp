@@ -7,8 +7,8 @@
 
 A Deno workspace containing a functional JMAP email client and a Model Context
 Protocol (MCP) server built on top of it. The client package uses
-[jmap-jam](https://github.com/htunnicliff/jmap-jam) for JMAP protocol access;
-the MCP package adapts those typed operations into tools.
+[json-meta-client](https://github.com/htunnicliff/json-meta-client) for JMAP
+protocol access; the MCP package adapts those typed operations into tools.
 
 ## Features
 
@@ -46,7 +46,7 @@ the MCP package adapts those typed operations into tools.
 
 ### Key Capabilities
 
-- Full JMAP RFC 8620/8621 compliance via jmap-jam
+- Full JMAP RFC 8620/8621 compliance via json-meta-client
 - Comprehensive input validation with Zod schemas
 - Pagination support for all list operations
 - State-based incremental sync for efficient polling
@@ -112,7 +112,7 @@ Add the following to your agent of choice:
       "args": [
         "run",
         "--allow-net=api.fastmail.com",
-        "--allow-env=JMAP_SESSION_URL,JMAP_BEARER_TOKEN,JMAP_ACCOUNT_ID,JMAP_MCP_DEBUG",
+        "--allow-env=JMAP_SESSION_URL,JMAP_BEARER_TOKEN,JMAP_ACCOUNT_ID,JMAP_MCP_DEBUG,JMAP_ALLOWED_API_ORIGIN",
         "jsr:@wyattjoh/jmap-mcp@0.6.5"
       ],
       "env": {
@@ -133,7 +133,9 @@ Add the following to your agent of choice:
 > `--allow-env`, along with the ones in the example. When run interactively,
 > Deno prompts for missing permissions; when spawned by an MCP host, the process
 > exits with an error instead. `JMAP_USERNAME` and `JMAP_PASSWORD` are the
-> exception: if not listed they are treated as unset.
+> exception: if not listed they are treated as unset, as is
+> `JMAP_ALLOWED_API_ORIGIN`. With `JMAP_ALLOWED_API_ORIGIN` set, list that host
+> in `--allow-net` too.
 
 ### HTTP Basic Authentication
 
@@ -156,7 +158,7 @@ preferable to your account password because you can revoke it separately.
       "args": [
         "run",
         "--allow-net=mail.example.com",
-        "--allow-env=JMAP_SESSION_URL,JMAP_BEARER_TOKEN,JMAP_USERNAME,JMAP_PASSWORD,JMAP_ACCOUNT_ID,JMAP_MCP_DEBUG",
+        "--allow-env=JMAP_SESSION_URL,JMAP_BEARER_TOKEN,JMAP_USERNAME,JMAP_PASSWORD,JMAP_ACCOUNT_ID,JMAP_MCP_DEBUG,JMAP_ALLOWED_API_ORIGIN",
         "jsr:@wyattjoh/jmap-mcp@0.6.5"
       ],
       "env": {
@@ -175,21 +177,32 @@ preferable to your account password because you can revoke it separately.
 
 ### Environment Variables
 
-| Variable            | Required | Description                                                     |
-| ------------------- | -------- | --------------------------------------------------------------- |
-| `JMAP_SESSION_URL`  | Yes      | JMAP server session URL (usually ends with `/.well-known/jmap`) |
-| `JMAP_BEARER_TOKEN` | One of   | API key or OAuth token, sent as a bearer token                  |
-| `JMAP_USERNAME`     | One of   | Username for HTTP Basic authentication; must not contain `:`    |
-| `JMAP_PASSWORD`     | One of   | Password or app password for HTTP Basic authentication          |
-| `JMAP_ACCOUNT_ID`   | No       | Account ID (auto-detected if not provided)                      |
-| `JMAP_MCP_DEBUG`    | No       | Set to `true` to pretty-print tool responses                    |
+| Variable                  | Required | Description                                                     |
+| ------------------------- | -------- | --------------------------------------------------------------- |
+| `JMAP_SESSION_URL`        | Yes      | JMAP server session URL (usually ends with `/.well-known/jmap`) |
+| `JMAP_BEARER_TOKEN`       | One of   | API key or OAuth token, sent as a bearer token                  |
+| `JMAP_USERNAME`           | One of   | Username for HTTP Basic authentication; must not contain `:`    |
+| `JMAP_PASSWORD`           | One of   | Password or app password for HTTP Basic authentication          |
+| `JMAP_ACCOUNT_ID`         | No       | Account ID (auto-detected if not provided)                      |
+| `JMAP_MCP_DEBUG`          | No       | Set to `true` to pretty-print tool responses                    |
+| `JMAP_ALLOWED_API_ORIGIN` | No       | One other origin the session may name as its API URL            |
 
 Set exactly one kind of credential: `JMAP_BEARER_TOKEN`, or both `JMAP_USERNAME`
 and `JMAP_PASSWORD`. Any other combination stops the server before it sends a
 request. Empty values count as unset, and credentials must not contain control
-characters (trailing whitespace on the bearer token is ignored). The session URL
-must not contain a username or password. A session loaded over `https` that
-names an `http` API URL is refused.
+characters (whitespace around the bearer token is ignored). Neither the session
+URL nor the API URL the session names may contain a username or password. A
+session loaded over `https` that names an `http` API URL is refused, and the
+credential is never sent from an `https` session to an `http` URL. From an
+`https` session, a redirected API call or upload fails, and a redirect that ends
+on `http` is refused. Upload and download URLs on another `https` origin receive
+the credential.
+
+An API URL on another origin (scheme, host and port) than the session URL is
+refused. If your server's API is on another origin, set
+`JMAP_ALLOWED_API_ORIGIN` to it, such as `https://api.example.com`: an `http` or
+`https` URL with no login, path, query or fragment. It never allows `http` from
+an `https` session.
 
 ### Available Tools
 
@@ -325,6 +338,10 @@ Delete emails permanently (cannot be undone). Prefer moving to Trash via
 
 Send a new email. Requires either `textBody` or `htmlBody` (or both).
 
+Sending and replying need a mailbox with the `drafts` role and a sending
+identity. The message moves to the Sent mailbox when there is one. A result with
+a `warning` was sent but may still be in Drafts: **do not send it again**.
+
 **Parameters:**
 
 - `to`: Array of recipients (`name` optional, `email` required)
@@ -333,8 +350,8 @@ Send a new email. Requires either `textBody` or `htmlBody` (or both).
 - `subject`: Email subject
 - `textBody` (optional): Plain text body
 - `htmlBody` (optional): HTML body
-- `identityId` (optional): JMAP identity ID to send from (uses server default if
-  omitted)
+- `identityId` (optional): JMAP identity ID to send from. If omitted, the first
+  identity that is not a wildcard (`*@domain`) is used
 
 #### `reply_to_email`
 
@@ -344,12 +361,13 @@ threading headers (In-Reply-To, References).
 **Parameters:**
 
 - `emailId`: ID of email to reply to
-- `replyAll` (optional): Include all original recipients (default: false)
+- `replyAll` (optional): Also reply to the original recipients, leaving out your
+  own address (default: false)
 - `subject` (optional): Custom reply subject (defaults to `Re: <original>`)
 - `textBody` (optional): Plain text body
 - `htmlBody` (optional): HTML body
-- `identityId` (optional): JMAP identity ID to send from (uses server default if
-  omitted)
+- `identityId` (optional): JMAP identity ID to send from. If omitted, the first
+  identity that is not a wildcard (`*@domain`) is used
 
 ## JMAP Server Compatibility
 
@@ -396,7 +414,8 @@ the MCP package.
 
 - All input is validated using Zod schemas
 - Environment variables are used for sensitive configuration
-- No secrets are logged or exposed in responses
+- Credentials are never logged. Exact and commonly encoded copies are redacted
+  from server error text; truncated or otherwise transformed copies are not
 - Follows JMAP security best practices
 
 ## Contributing
@@ -413,7 +432,8 @@ MIT License - see [LICENSE](LICENSE) file for details.
 
 ## Related Projects
 
-- [jmap-jam](https://github.com/htunnicliff/jmap-jam) - JMAP client library
+- [json-meta-client](https://github.com/htunnicliff/json-meta-client) - JMAP
+  client library
 - [Model Context Protocol](https://modelcontextprotocol.io/) - MCP specification
 - [JMAP RFC 8620](https://datatracker.ietf.org/doc/html/rfc8620) - JMAP core
   protocol

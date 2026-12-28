@@ -38,6 +38,13 @@
       "type": "string",
       "description": "JMAP account ID (optional, auto-detected if not provided)",
       "sensitive": false
+    },
+    "jmap_allowed_api_origin": {
+      "title": "JMAP Allowed API Origin",
+      "type": "string",
+      "default": "",
+      "description": "Another origin the JMAP API may be on, such as https://api.example.com (optional)",
+      "sensitive": false
     }
   },
   "mcpServers": {
@@ -54,7 +61,8 @@
         "JMAP_BEARER_TOKEN": "${user_config.jmap_bearer_token}",
         "JMAP_USERNAME": "${user_config.jmap_username}",
         "JMAP_PASSWORD": "${user_config.jmap_password}",
-        "JMAP_ACCOUNT_ID": "${user_config.jmap_account_id}"
+        "JMAP_ACCOUNT_ID": "${user_config.jmap_account_id}",
+        "JMAP_ALLOWED_API_ORIGIN": "${user_config.jmap_allowed_api_origin}"
       }
     }
   }
