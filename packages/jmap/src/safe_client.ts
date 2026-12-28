@@ -72,7 +72,17 @@ const secretsOf = (auth: Auth): readonly string[] => {
 };
 
 const NAMED_ENTITY =
-  /&(?:amp|lt|gt|quot|apos|nbsp|sol|bsol|plus|equals|colon|semi|comma|period|hyphen|dash|lowbar|excl|quest|num|dollar|percnt|ast|commat|lpar|rpar|lsqb|rsqb|lcub|rcub|verbar|Hat|grave|tilde);/g;
+  /&(amp|AMP|lt|gt|quot|apos|nbsp|sol|bsol|plus|equals|colon|semi|comma|period|hyphen|dash|lowbar|excl|quest|num|dollar|percnt|ast|commat|lpar|rpar|lsqb|rsqb|lcub|rcub|verbar|Hat|grave|tilde);/g;
+
+// The entities that can start another encoding. Every other one stands for a
+// character that is dropped, so a space will do.
+const STARTS_ENCODING: Readonly<Record<string, string>> = {
+  amp: "&",
+  AMP: "&",
+  bsol: "\\",
+  num: "#",
+  percnt: "%",
+};
 
 const fromCodePoint = (match: string, digits: string, radix: number) => {
   const code = Number.parseInt(digits, radix);
@@ -94,12 +104,11 @@ const decodeOnce = (text: string): string =>
       (match, hex) => fromCodePoint(match, hex, 16),
     )
     .replace(
-      /&#x([0-9a-f]+);/gi,
+      /&#x([0-9a-f]+);?/gi,
       (match, hex) => fromCodePoint(match, hex, 16),
     )
-    .replace(/&#(\d+);/g, (match, digits) => fromCodePoint(match, digits, 10))
-    // Each of these stands for something that is dropped below.
-    .replace(NAMED_ENTITY, " ");
+    .replace(/&#(\d+);?/g, (match, digits) => fromCodePoint(match, digits, 10))
+    .replace(NAMED_ENTITY, (_, name) => STARTS_ENCODING[name] ?? " ");
 
 // The letters and digits of a text, with its usual encodings undone. A secret
 // and the text searched for it both pass through here. Decoding repeats for
@@ -242,7 +251,7 @@ const createSanitizer = (auth: Auth) => {
               [key, value],
             ) => [
               key,
-              REJECTED.includes(key) ? redactRejections(value) : value,
+              REJECTED.includes(key) ? redactValue(value, redact) : value,
             ]),
           ),
           callId,
@@ -250,16 +259,6 @@ const createSanitizer = (auth: Auth) => {
       },
     ),
   });
-
-  // The keys are the caller's own IDs, so only the values are redacted.
-  const redactRejections = (value: unknown): unknown =>
-    isRecord(value)
-      ? Object.fromEntries(
-        Object.entries(value).map((
-          [id, error],
-        ) => [id, redactValue(error, redact)]),
-      )
-      : redactValue(value, redact);
 
   return { redact, redactRejected, sanitize, sessionError };
 };

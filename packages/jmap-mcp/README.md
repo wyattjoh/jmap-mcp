@@ -414,7 +414,8 @@ the MCP package.
 
 - All input is validated using Zod schemas
 - Environment variables are used for sensitive configuration
-- Credentials are never logged, and are redacted from server error text
+- Credentials are never logged. Exact and commonly encoded copies are redacted
+  from server error text; truncated or otherwise transformed copies are not
 - Follows JMAP security best practices
 
 ## Contributing

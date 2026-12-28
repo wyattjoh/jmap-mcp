@@ -88,6 +88,10 @@ const encodings: Record<string, (secret: string) => string> = {
   "lowercase": (s) => s.toLowerCase(),
   "uppercase": (s) => s.toUpperCase(),
   "spaced": (s) => Array.from(s).join(" "),
+  "HTML twice": (s) =>
+    entities(s, 10).replaceAll("&", "&amp;").replaceAll("&", "&amp;"),
+  "entities without a semicolon": (s) => entities(s, 16).replaceAll(";", ""),
+  "uppercase named entity": (s) => entities(s, 10).replaceAll("&", "&AMP;"),
   "base64url": (s) =>
     s.replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, ""),
   "no padding": (s) => s.replace(/=+$/, ""),
@@ -255,12 +259,14 @@ for (const { mode, credential, header, secrets } of modes) {
     const [secret] = secrets;
     const rejected = {
       e1: { type: "forbidden", description: `no ${header}` },
+      [secret]: { type: "forbidden" },
     };
     const redacted = {
       e1: {
         type: "forbidden",
         description: expectDescription(mode),
       },
+      "[redacted]": { type: "forbidden" },
     };
     await using server = startFakeServer({
       authorization: header,
@@ -327,6 +333,28 @@ Deno.test("a secret under 4 normalized characters is matched exactly only", asyn
   ) as Error & { detail: string };
 
   assertEquals(error.detail, "cab [redacted]");
+});
+
+Deno.test("a secret holding entity-like text is redacted when escaped", async () => {
+  for (const token of ["Zq7&ltCoreSecret9x", "Zq7&lt;Core", "Zq7&#47;Core"]) {
+    await using server = startFakeServer({
+      authorization: `Bearer ${token}`,
+      api: problem({
+        type: "urn:dummy",
+        detail: `got ${token.replaceAll("&", "&amp;")}`,
+      }),
+    });
+    const connection = await connectJmap(
+      config(server.sessionUrl, { bearerToken: token }),
+    );
+
+    const error = await assertRejects(
+      () => searchEmails(connection, QUERY),
+      Error,
+    ) as Error & { detail: string };
+
+    assertEquals(error.detail, "[redacted]", token);
+  }
 });
 
 Deno.test("whitespace around a bearer token is dropped before use", async () => {
