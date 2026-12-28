@@ -390,3 +390,109 @@ for (const { mode, config, header } of modes) {
     });
   });
 }
+
+const OTHER_API = "https://api.example.test/api";
+
+for (const { mode, config, header } of modes) {
+  Deno.test(`${mode} mode refuses an apiUrl on another origin`, async () => {
+    for (
+      const [apiUrl, allowedApiOrigin] of [
+        [OTHER_API, undefined],
+        [OTHER_API, "https://other.example.test"],
+        [OTHER_API, "http://api.example.test"],
+        ["https://mail.example.test:8443/api", undefined],
+      ] as const
+    ) {
+      await withSessionApiUrl(apiUrl, async (requested) => {
+        const error = await assertRejects(
+          () => connectJmap({ ...config(SECURE_URL), allowedApiOrigin }),
+          Error,
+        );
+        assertEquals(
+          error.message,
+          `JMAP session names an apiUrl at ${
+            new URL(apiUrl).origin
+          }, which is not the session URL's origin; to allow it, set allowedApiOrigin to that origin`,
+        );
+        assertEquals(requested, [SECURE_URL]);
+      });
+    }
+  });
+
+  Deno.test(`${mode} mode calls an allowed apiUrl origin`, async () => {
+    for (
+      const allowedApiOrigin of [
+        "https://api.example.test",
+        "https://API.example.test:443/",
+      ]
+    ) {
+      await using other = startFakeServer({ authorization: header });
+      const origin = new URL(other.sessionUrl).origin;
+      await using server = startFakeServer({
+        authorization: header,
+        session: () => fakeSession(`${origin}/api`),
+      });
+      await withSessionApiUrl(OTHER_API, async () => {
+        await connectJmap({ ...config(SECURE_URL), allowedApiOrigin });
+      });
+
+      const connection = await connectJmap({
+        ...config(server.sessionUrl),
+        allowedApiOrigin: origin,
+      });
+      await connection.client.api.Mailbox.get({
+        accountId: connection.accountId,
+        ids: null,
+      });
+
+      assertEquals(other.requests, [
+        { method: "POST", path: "/api", authorization: header },
+      ]);
+    }
+  });
+
+  Deno.test(`${mode} mode refuses http from https even when allowed`, async () => {
+    await withSessionApiUrl("http://api.example.test/api", async () => {
+      await assertRejects(
+        () =>
+          connectJmap({
+            ...config(SECURE_URL),
+            allowedApiOrigin: "http://api.example.test",
+          }),
+        Error,
+        "names an http apiUrl",
+      );
+    });
+  });
+
+  Deno.test(`${mode} mode rejects a bad allowedApiOrigin before any request`, async () => {
+    for (
+      const allowedApiOrigin of [
+        "",
+        "dummy-value",
+        "api.example.test",
+        "ftp://api.example.test",
+        "https://dummy-user@api.example.test",
+        "https://dummy-user:dummy-pass@api.example.test",
+        "https://api.example.test/dummy",
+        "https://api.example.test?dummy",
+        "https://api.example.test?",
+        "https://api.example.test#dummy",
+        "https://api.example.test#",
+      ]
+    ) {
+      await withSessionApiUrl("/api", async (requested) => {
+        const error = await assertRejects(
+          () => connectJmap({ ...config(SECURE_URL), allowedApiOrigin }),
+          Error,
+        );
+        assertEquals(
+          error.message,
+          "JMAP allowedApiOrigin must be one http or https origin, such as https://api.example.com",
+          allowedApiOrigin,
+        );
+        assertEquals(requested, []);
+      });
+    }
+  });
+}

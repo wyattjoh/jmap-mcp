@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
-import { startFakeServer } from "../../jmap/tests/fake_server.ts";
+import { fakeSession, startFakeServer } from "../../jmap/tests/fake_server.ts";
 
 const NARROW = [
   "JMAP_SESSION_URL",
@@ -116,4 +116,51 @@ Deno.test("a refused session is reported on stderr without the token", async () 
     "refused the session request with HTTP status 401",
   );
   assert(!result.stderr.includes("dummy-token"));
+});
+
+// The session is on one server, and names an apiUrl on another port.
+const startSplitServer = () =>
+  startFakeServer({
+    authorization: "Bearer dummy-token",
+    session: () => fakeSession("http://127.0.0.1:1/api"),
+  });
+
+Deno.test("another API origin stops startup and names the variable", async () => {
+  await using server = startSplitServer();
+
+  const result = await startServer(NARROW, {
+    JMAP_SESSION_URL: server.sessionUrl,
+    JMAP_BEARER_TOKEN: "dummy-token",
+  });
+
+  assertEquals(result.code, 1);
+  assertStringIncludes(result.stderr, "http://127.0.0.1:1");
+  assertStringIncludes(result.stderr, "set JMAP_ALLOWED_API_ORIGIN");
+});
+
+Deno.test("JMAP_ALLOWED_API_ORIGIN allows that origin", async () => {
+  await using server = startSplitServer();
+
+  const result = await startServer([...NARROW, "JMAP_ALLOWED_API_ORIGIN"], {
+    JMAP_SESSION_URL: server.sessionUrl,
+    JMAP_BEARER_TOKEN: "dummy-token",
+    JMAP_ALLOWED_API_ORIGIN: "http://127.0.0.1:1",
+  });
+
+  assert(result.ready, result.stderr);
+});
+
+Deno.test("a bad JMAP_ALLOWED_API_ORIGIN is named but not quoted", async () => {
+  await using server = startSplitServer();
+
+  const result = await startServer([...NARROW, "JMAP_ALLOWED_API_ORIGIN"], {
+    JMAP_SESSION_URL: server.sessionUrl,
+    JMAP_BEARER_TOKEN: "dummy-token",
+    JMAP_ALLOWED_API_ORIGIN: "http://127.0.0.1:1/dummy-path",
+  });
+
+  assertEquals(result.code, 1);
+  assertStringIncludes(result.stderr, "JMAP_ALLOWED_API_ORIGIN must be");
+  assert(!result.stderr.includes("dummy-path"));
+  assertEquals(server.requests, []);
 });

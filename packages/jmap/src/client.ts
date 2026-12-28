@@ -24,6 +24,7 @@ export interface JmapConnectionConfig {
   readonly sessionUrl: string;
   readonly bearerToken: string;
   readonly accountId: string | undefined;
+  readonly allowedApiOrigin?: string | undefined;
 }
 
 /**
@@ -37,6 +38,7 @@ export interface JmapBasicConnectionConfig {
   readonly password: string;
   readonly bearerToken?: undefined;
   readonly accountId: string | undefined;
+  readonly allowedApiOrigin?: string | undefined;
 }
 
 /**
@@ -365,6 +367,41 @@ const parseSessionUrl = (sessionUrl: string): URL => {
   return url;
 };
 
+// A code lets an adapter describe the refusal in its own settings' names.
+const originError = (
+  message: string,
+  details: { readonly code: string; readonly apiOrigin?: string },
+): Error => Object.assign(new Error(message), details);
+
+const parseAllowedApiOrigin = (value: string | undefined) => {
+  if (value === undefined) return undefined;
+  const url = URL.parse(value);
+  // Anything beyond an origin, even an empty query, shows up in href.
+  if (
+    url === null || !["http:", "https:"].includes(url.protocol) ||
+    url.href !== `${url.origin}/`
+  ) {
+    throw originError(
+      "JMAP allowedApiOrigin must be one http or https origin, such as https://api.example.com",
+      { code: "ERR_JMAP_INVALID_API_ORIGIN" },
+    );
+  }
+  return url.origin;
+};
+
+const assertTrustedOrigin = (
+  sessionUrl: URL,
+  apiUrl: string,
+  allowedOrigin: string | undefined,
+): void => {
+  const { origin } = new URL(apiUrl);
+  if (origin === sessionUrl.origin || origin === allowedOrigin) return;
+  throw originError(
+    `JMAP session names an apiUrl at ${origin}, which is not the session URL's origin; to allow it, set allowedApiOrigin to that origin`,
+    { code: "ERR_JMAP_API_ORIGIN_REFUSED", apiOrigin: origin },
+  );
+};
+
 // The session's apiUrl is already absolute when it gets here.
 const assertNoDowngrade = (sessionUrl: URL, apiUrl: string): void => {
   const api = new URL(apiUrl);
@@ -382,8 +419,15 @@ const assertNoDowngrade = (sessionUrl: URL, apiUrl: string): void => {
  * over https that names an http API URL. A relative API URL is resolved against
  * the session URL.
  *
+ * An API URL on another origin than the session URL is refused unless
+ * `allowedApiOrigin` names that origin, and http from an https session is
+ * refused either way. The refusal is an `Error` with `code`
+ * `ERR_JMAP_API_ORIGIN_REFUSED` and the refused `apiOrigin`. An
+ * `allowedApiOrigin` that is not one http or https origin is rejected before
+ * any request, with `code` `ERR_JMAP_INVALID_API_ORIGIN`.
+ *
  * @param config JMAP session URL, either a bearer token or a username and
- * password, and an optional account override.
+ * password, and optionally an account override and another API origin.
  * @returns The connected client and resolved account capabilities.
  */
 export async function connectJmap(
@@ -397,11 +441,13 @@ export async function connectJmap(
     accountId: requestedAccountId,
   } = config;
   const parsedSessionUrl = parseSessionUrl(sessionUrl);
+  const allowedOrigin = parseAllowedApiOrigin(config.allowedApiOrigin);
   const { client, session } = await createSafeClient(
     sessionUrl,
     resolveAuth(bearerToken, username, password),
   );
   assertNoDowngrade(parsedSessionUrl, session.apiUrl);
+  assertTrustedOrigin(parsedSessionUrl, session.apiUrl, allowedOrigin);
   const accountId = requestedAccountId ??
     session.primaryAccounts?.["urn:ietf:params:jmap:mail"]!;
   const account = session.accounts[accountId];

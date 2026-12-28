@@ -86,6 +86,10 @@ Calls made through `api` in the same microtask share one request. Use
 `client.isolated` to give work a request of its own. The functions above always
 do. The client holds the credential, so never log or serialize the connection.
 
+An API URL on another origin than the session URL is refused. To allow one, pass
+`allowedApiOrigin`, such as `"https://api.example.com"`, to `connectJmap` with
+either kind of credential.
+
 From an `https` session URL, the client sends nothing to an `http` URL. An
 `http` upload or download URL in the session therefore fails when it is used,
 not when connecting. Upload and download URLs on another `https` origin are

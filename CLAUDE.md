@@ -36,6 +36,8 @@ JMAP_BEARER_TOKEN="your-bearer-token"  # API key or OAuth token
 # JMAP_USERNAME="you@example.com"
 # JMAP_PASSWORD="your-app-password"
 JMAP_ACCOUNT_ID="account-id"  # Optional, auto-detected if not provided
+# Optional: one other origin the session may name as its API URL
+# JMAP_ALLOWED_API_ORIGIN="https://api.your-jmap-server.com"
 ```
 
 ## Workspace Structure
@@ -140,6 +142,8 @@ serialization.
 - Credentials come from environment variables and are never logged. Error
   messages name variables, never their values.
 - A connection holds one kind of credential and sends it only in its own scheme.
+- The API URL must be on the session URL's origin unless `allowedApiOrigin`
+  names it, and nothing is sent over http from an https session.
 - No error that leaves `@wyattjoh/jmap` may hold a request, a response or the
   credential. Library errors hold the request, so never rethrow one or keep it
   as a `cause`.

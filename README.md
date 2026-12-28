@@ -133,7 +133,9 @@ Add the following to your agent of choice:
 > `--allow-env`, along with the ones in the example. When run interactively,
 > Deno prompts for missing permissions; when spawned by an MCP host, the process
 > exits with an error instead. `JMAP_USERNAME` and `JMAP_PASSWORD` are the
-> exception: if not listed they are treated as unset.
+> exception: if not listed they are treated as unset, as is
+> `JMAP_ALLOWED_API_ORIGIN`. With `JMAP_ALLOWED_API_ORIGIN` set, list that host
+> in `--allow-net` too.
 
 ### HTTP Basic Authentication
 
@@ -175,14 +177,15 @@ preferable to your account password because you can revoke it separately.
 
 ### Environment Variables
 
-| Variable            | Required | Description                                                     |
-| ------------------- | -------- | --------------------------------------------------------------- |
-| `JMAP_SESSION_URL`  | Yes      | JMAP server session URL (usually ends with `/.well-known/jmap`) |
-| `JMAP_BEARER_TOKEN` | One of   | API key or OAuth token, sent as a bearer token                  |
-| `JMAP_USERNAME`     | One of   | Username for HTTP Basic authentication; must not contain `:`    |
-| `JMAP_PASSWORD`     | One of   | Password or app password for HTTP Basic authentication          |
-| `JMAP_ACCOUNT_ID`   | No       | Account ID (auto-detected if not provided)                      |
-| `JMAP_MCP_DEBUG`    | No       | Set to `true` to pretty-print tool responses                    |
+| Variable                  | Required | Description                                                     |
+| ------------------------- | -------- | --------------------------------------------------------------- |
+| `JMAP_SESSION_URL`        | Yes      | JMAP server session URL (usually ends with `/.well-known/jmap`) |
+| `JMAP_BEARER_TOKEN`       | One of   | API key or OAuth token, sent as a bearer token                  |
+| `JMAP_USERNAME`           | One of   | Username for HTTP Basic authentication; must not contain `:`    |
+| `JMAP_PASSWORD`           | One of   | Password or app password for HTTP Basic authentication          |
+| `JMAP_ACCOUNT_ID`         | No       | Account ID (auto-detected if not provided)                      |
+| `JMAP_MCP_DEBUG`          | No       | Set to `true` to pretty-print tool responses                    |
+| `JMAP_ALLOWED_API_ORIGIN` | No       | One other origin the session may name as its API URL            |
 
 Set exactly one kind of credential: `JMAP_BEARER_TOKEN`, or both `JMAP_USERNAME`
 and `JMAP_PASSWORD`. Any other combination stops the server before it sends a
@@ -191,6 +194,12 @@ characters (trailing whitespace on the bearer token is ignored). The session URL
 must not contain a username or password. A session loaded over `https` that
 names an `http` API URL is refused, and nothing is ever sent from an `https`
 session to an `http` URL.
+
+An API URL on another origin (scheme, host and port) than the session URL is
+refused. If your server's API is on another origin, set
+`JMAP_ALLOWED_API_ORIGIN` to it, such as `https://api.example.com`: an `http` or
+`https` URL with no login, path, query or fragment. It never allows `http` from
+an `https` session.
 
 ### Available Tools
 

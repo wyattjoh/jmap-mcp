@@ -149,3 +149,20 @@ Deno.test("a colon in the password is accepted", () => {
   });
   assertEquals(config.password, "dummy:pass");
 });
+
+Deno.test("JMAP_ALLOWED_API_ORIGIN reaches the settings in both modes", () => {
+  const origin = "https://api.example.test";
+  for (
+    const credential of [
+      { JMAP_BEARER_TOKEN: T },
+      { JMAP_USERNAME: U, JMAP_PASSWORD: P },
+    ]
+  ) {
+    const config = parseJmapEnvironment({
+      JMAP_SESSION_URL: URL,
+      JMAP_ALLOWED_API_ORIGIN: origin,
+      ...credential,
+    });
+    assertEquals(config.allowedApiOrigin, origin);
+  }
+});

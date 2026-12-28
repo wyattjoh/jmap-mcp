@@ -11,6 +11,7 @@ export interface JmapEnvironment {
   readonly JMAP_USERNAME?: string | undefined;
   readonly JMAP_PASSWORD?: string | undefined;
   readonly JMAP_ACCOUNT_ID?: string | undefined;
+  readonly JMAP_ALLOWED_API_ORIGIN?: string | undefined;
 }
 
 const ALLOW_ENV_HINT =
@@ -56,6 +57,12 @@ export function parseJmapEnvironment(
   const username = env.JMAP_USERNAME || undefined;
   const password = env.JMAP_PASSWORD || undefined;
   const accountId = env.JMAP_ACCOUNT_ID || undefined;
+  // connectJmap validates the value.
+  const allowedApiOrigin = env.JMAP_ALLOWED_API_ORIGIN || undefined;
+  const options = {
+    accountId,
+    ...(allowedApiOrigin !== undefined && { allowedApiOrigin }),
+  };
 
   if (url === undefined) {
     throw new Error("Missing required environment variable: JMAP_SESSION_URL");
@@ -69,7 +76,7 @@ export function parseJmapEnvironment(
     }
     return {
       ...BearerSchema.parse({ sessionUrl: url, bearerToken }),
-      accountId,
+      ...options,
     };
   }
 
@@ -81,6 +88,6 @@ export function parseJmapEnvironment(
 
   return {
     ...BasicSchema.parse({ sessionUrl: url, username, password }),
-    accountId,
+    ...options,
   };
 }
