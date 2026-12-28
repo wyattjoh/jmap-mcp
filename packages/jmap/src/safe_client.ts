@@ -66,11 +66,12 @@ const redactValue = (
 };
 
 const httpError = (
+  message: string,
   status: number,
   body: unknown,
   redact: (text: string) => string,
 ): Error => {
-  const error = new Error(`JMAP request failed with HTTP status ${status}`);
+  const error = new Error(message);
   const problem = body as
     | { readonly type?: unknown; readonly detail?: unknown }
     | null
@@ -95,21 +96,86 @@ const createSanitizer = (auth: Auth) => {
       text,
     );
 
-  return (error: unknown): unknown => {
+  const sanitize = (error: unknown): unknown => {
     if (isHttpError(error)) {
-      return httpError(error.status, error.responseData, redact);
+      return httpError(
+        `JMAP request failed with HTTP status ${error.status}`,
+        error.status,
+        error.responseData,
+        redact,
+      );
     }
     if (isNetworkError(error)) {
-      return new Error("JMAP request failed: could not complete the request");
+      if (error.cause instanceof SyntaxError) return invalidJson();
+      return new Error(`JMAP request failed: ${redact(failureText(error))}`);
     }
     // A method error is the server's error object, as callers have always had.
     if (isJmapError(error)) return redactValue(error.cause, redact);
-    if (error instanceof SyntaxError) {
-      return new Error("JMAP server sent an invalid JSON response");
-    }
+    if (error instanceof SyntaxError) return invalidJson();
     return new Error(redact(
       error instanceof Error ? error.message : "JMAP request failed",
     ));
+  };
+
+  const sessionError = (error: unknown): unknown => {
+    if (!isHttpError(error)) return sanitize(error);
+    const { status, responseData } = error;
+    const message = status === 401 || status === 403
+      ? `JMAP server refused the session request with HTTP status ${status}; check the credentials`
+      : `JMAP session request failed with HTTP status ${status}`;
+    return httpError(message, status, responseData, redact);
+  };
+
+  return { sanitize, sessionError };
+};
+
+// What failed, such as a missing --allow-net. Deno puts the detail of a
+// connection failure in the cause of its "fetch failed" error.
+const failureText = (error: Error): string => {
+  const reason = error.cause instanceof Error ? error.cause.cause : undefined;
+  return reason instanceof Error
+    ? `${error.message}: ${reason.message}`
+    : error.message;
+};
+
+const invalidJson = (): Error =>
+  new Error("JMAP server sent an invalid JSON response");
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+// The library assumes this much of a session, and throws a TypeError without it.
+const parseSession = (body: string): Record<string, unknown> => {
+  const session: unknown = JSON.parse(body);
+  if (
+    !isRecord(session) || !isRecord(session.capabilities) ||
+    !isRecord(session.accounts) || typeof session.apiUrl !== "string"
+  ) {
+    throw new Error(
+      "JMAP server did not return a session: expected capabilities, accounts and a string apiUrl",
+    );
+  }
+  return session;
+};
+
+// Every session the library loads passes through here before it is used.
+const sessionHook = (sessionUrl: string) => {
+  const requestUrl = new Request(sessionUrl).url;
+
+  return async (
+    { httpRequest, httpResponse }: {
+      httpRequest: Request;
+      httpResponse: Response;
+    },
+  ): Promise<Response> => {
+    if (
+      !httpResponse.ok || httpRequest.method !== "GET" ||
+      httpRequest.url !== requestUrl
+    ) {
+      return httpResponse;
+    }
+    const session = parseSession(await httpResponse.text());
+    return Response.json(session, { status: httpResponse.status });
   };
 };
 
@@ -147,11 +213,12 @@ const guardApi = (
  * including this first load, is sanitized.
  */
 export const createSafeClient = async (sessionUrl: string, auth: Auth) => {
-  const sanitize = createSanitizer(auth);
+  const { sanitize, sessionError } = createSanitizer(auth);
   const rethrow = (error: unknown): never => {
     throw sanitize(error);
   };
 
+  let failed: unknown;
   try {
     const library = new JsonMetaClient({
       sessionUrl,
@@ -159,6 +226,7 @@ export const createSafeClient = async (sessionUrl: string, auth: Auth) => {
       capabilities: ["mail", "submission"],
       // The default prints to the console.
       onWarning: () => {},
+      hooks: { afterFetch: [sessionHook(sessionUrl)] },
     });
     const client: JmapClient = {
       api: guardApi(library.api, sanitize),
@@ -170,8 +238,12 @@ export const createSafeClient = async (sessionUrl: string, auth: Auth) => {
         download: (params) => library.blob.download(params).catch(rethrow),
       },
     };
-    return { client, session: await library.session };
+    const session = await library.session.catch((error: unknown) => {
+      failed = sessionError(error);
+      throw error;
+    });
+    return { client, session };
   } catch (error) {
-    throw sanitize(error);
+    throw failed ?? sanitize(error);
   }
 };

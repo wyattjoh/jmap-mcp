@@ -7,7 +7,11 @@ import {
   searchEmails,
   sendEmail,
 } from "../mod.ts";
-import { type MethodCall, startFakeServer } from "./fake_server.ts";
+import {
+  fakeSession,
+  type MethodCall,
+  startFakeServer,
+} from "./fake_server.ts";
 
 const modes = [
   {
@@ -23,6 +27,9 @@ const modes = [
     secrets: ["dummy:pass", "dXNlckBleGFtcGxlLmNvbTpkdW1teTpwYXNz"],
   },
 ] as const;
+
+const NOT_A_SESSION =
+  "JMAP server did not return a session: expected capabilities, accounts and a string apiUrl";
 
 const assertClean = (error: unknown, secrets: readonly string[]) => {
   const shown = Deno.inspect(error, { depth: 20, strAbbreviateSize: 10000 });
@@ -54,7 +61,7 @@ for (const { mode, credential, header, secrets } of modes) {
     const error = await assertRejects(
       () => connectJmap(config(server.sessionUrl, credential)),
       Error,
-      "JMAP request failed with HTTP status 401",
+      "JMAP server refused the session request with HTTP status 401",
     );
 
     assertClean(error, secrets);
@@ -119,7 +126,99 @@ for (const { mode, credential, header, secrets } of modes) {
         () => connection.client.blob.upload("x", { accountId: "account-1" }),
       ] as const
     ) {
-      const error = await assertRejects(run);
+      const error = await assertRejects(run, Error, "error sending request");
+      assert(error.message.startsWith("JMAP request failed: "));
+      assertClean(error, secrets);
+    }
+  });
+
+  for (const status of [401, 403]) {
+    Deno.test(`${mode} mode: a ${status} on the session is a refused session`, async () => {
+      await using server = startFakeServer({
+        authorization: "something else",
+        unauthorized: () => Response.json({ echo: header }, { status }),
+      });
+
+      const error = await assertRejects(
+        () => connectJmap(config(server.sessionUrl, credential)),
+        Error,
+      );
+
+      assertEquals(
+        error.message,
+        `JMAP server refused the session request with HTTP status ${status}; check the credentials`,
+      );
+      assertClean(error, secrets);
+    });
+  }
+
+  Deno.test(`${mode} mode: another session status names the session request`, async () => {
+    await using server = startFakeServer({
+      authorization: header,
+      session: () => new Response(header, { status: 503 }),
+    });
+
+    const error = await assertRejects(
+      () => connectJmap(config(server.sessionUrl, credential)),
+      Error,
+    );
+
+    assertEquals(
+      error.message,
+      "JMAP session request failed with HTTP status 503",
+    );
+    assertClean(error, secrets);
+  });
+
+  Deno.test(`${mode} mode: a 200 body that is not a session is refused`, async () => {
+    const session = fakeSession("https://mail.example.test/api");
+    for (
+      const body of [
+        null,
+        "text",
+        [],
+        {},
+        { ...session, accounts: undefined },
+        { ...session, accounts: null },
+        { ...session, capabilities: undefined },
+        { ...session, apiUrl: 1 },
+      ]
+    ) {
+      await using server = startFakeServer({
+        authorization: header,
+        session: () => Response.json(body),
+      });
+
+      const error = await assertRejects(
+        () => connectJmap(config(server.sessionUrl, credential)),
+        Error,
+      );
+
+      assertEquals(error.message, NOT_A_SESSION, JSON.stringify(body));
+    }
+  });
+
+  Deno.test(`${mode} mode: invalid JSON says so`, async () => {
+    for (
+      const options of [
+        { session: () => new Response("<html>") },
+        { api: () => new Response(`{ ${header}`) },
+      ]
+    ) {
+      await using server = startFakeServer({
+        authorization: header,
+        ...options,
+      });
+
+      const error = await assertRejects(
+        async () =>
+          await query(
+            await connectJmap(config(server.sessionUrl, credential)),
+          ),
+        Error,
+      );
+
+      assertEquals(error.message, "JMAP server sent an invalid JSON response");
       assertClean(error, secrets);
     }
   });

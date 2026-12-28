@@ -98,3 +98,22 @@ Deno.test("mixed credentials stop startup before any request", async () => {
   assert(!result.stderr.includes("dummy-"));
   assertEquals(server.requests, []);
 });
+
+Deno.test("a refused session is reported on stderr without the token", async () => {
+  await using server = startFakeServer({
+    authorization: "something else",
+    unauthorized: () => Response.json({ type: "denied" }, { status: 401 }),
+  });
+
+  const result = await startServer(NARROW, {
+    JMAP_SESSION_URL: server.sessionUrl,
+    JMAP_BEARER_TOKEN: "dummy-token",
+  });
+
+  assertEquals(result.code, 1);
+  assertStringIncludes(
+    result.stderr,
+    "refused the session request with HTTP status 401",
+  );
+  assert(!result.stderr.includes("dummy-token"));
+});

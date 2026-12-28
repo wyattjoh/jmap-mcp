@@ -65,7 +65,9 @@ Errors carry no request, response or credential. A JMAP method error rejects
 with the server's plain `{ type, description, ... }` object. Every other failure
 rejects with an `Error`. For a non-2xx response its message names the HTTP
 status, and a problem-details body adds `type`, `status` and `detail`
-properties.
+properties. A session request answered with 401 or 403 says that the server
+refused it, and a network failure keeps the runtime's reason, such as a missing
+`--allow-net` permission.
 
 ## Direct calls
 

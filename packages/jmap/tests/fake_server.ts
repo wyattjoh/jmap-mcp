@@ -14,14 +14,24 @@ export interface FakeServerOptions {
   readonly unauthorized?: (() => Response) | undefined;
   /** Replaces the default response to an authorized API request. */
   readonly api?: ((methodCalls: MethodCall[]) => Response) | undefined;
+  /**
+   * Replaces the session sent to an authorized request. A `Response` is sent as
+   * it is, and any other value as JSON.
+   */
+  readonly session?: ((origin: string) => unknown) | undefined;
 }
 
 export type MethodCall = [string, Record<string, unknown>, string];
 
 const MAIL = "urn:ietf:params:jmap:mail";
 
-export const fakeSession = (apiUrl: string) => ({
+export const fakeSession = (
+  apiUrl: string,
+  blobOrigin = "https://mail.example.test",
+) => ({
   apiUrl,
+  uploadUrl: `${blobOrigin}/upload/{accountId}`,
+  downloadUrl: `${blobOrigin}/download/{accountId}/{blobId}/{name}?type={type}`,
   capabilities: { "urn:ietf:params:jmap:core": {}, [MAIL]: {} },
   accounts: {
     "account-1": { isReadOnly: false, accountCapabilities: { [MAIL]: {} } },
@@ -59,7 +69,10 @@ export const startFakeServer = (options: FakeServerOptions) => {
           sessionState: "state",
         });
       }
-      return Response.json(fakeSession(`${origin}/api`));
+      const session = options.session
+        ? options.session(origin)
+        : fakeSession(`${origin}/api`, origin);
+      return session instanceof Response ? session : Response.json(session);
     },
   );
 
